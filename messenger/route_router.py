@@ -60,7 +60,7 @@ def _route_card_text(origin: GeoPoint, destination: GeoPoint, params: dict[str, 
         f"📏 {distance:.0f} км · расчётное время {duration:.1f} ч\n"
         f"🕒 вылет +{p['lead']} ч · прибытие около +{max_lead} ч\n"
         f"🚀 {p['speed']} км/ч · сетка {p['spatial_step']} км · {len(specs)} точек\n"
-        f"📊 {mode} · профиль до 500 гПа{warning}"
+        f"📊 {mode} · слой 0–4000 гп.м над рельефом модели{warning}"
     )
 
 

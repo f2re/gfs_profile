@@ -15,12 +15,14 @@ import pandas as pd
 from aviation_style import risk_label
 from ceiling_status import surface_ceiling
 from vertical_coordinates import TerrainAudit, native_level_row, level_status
+from route_low_domain import ROUTE_DOMAIN_TOP_GPM, ROUTE_NATIVE_TOP_HPA, ROUTE_DOMAIN_VERSION, route_native_heights, route_domain_mask
 from cloudgram_product import CloudgramCell, _read_cloudgram_cell
 from geocode import GeoPoint
 from gfs_core import GfsProfileError, GfsRun, ProgressCallback, build_profile, canonical_leads
 
-ROUTE_LEVELS_HPA = (1000, 975, 950, 925, 900, 850, 800, 750, 700, 650, 600, 550, 500)
-ROUTE_TOP_HPA = 500
+ROUTE_LEVELS_HPA = (1000, 975, 950, 925, 900, 850, 800, 750, 700, 650, 600, 550, 500, 450, 400, 350, 300)
+# Source context for elevated terrain; not the displayed upper boundary.
+ROUTE_TOP_HPA = ROUTE_NATIVE_TOP_HPA
 ROUTE_DEFAULT_SPEED_KMH = 300
 ROUTE_MIN_SPEED_KMH = 50
 ROUTE_MAX_SPEED_KMH = 1000
@@ -385,7 +387,9 @@ def route_summary(data: RouteProfileData) -> str:
     coverage_note = f"ВНГО: нет данных в {unknown_ceiling}/{len(data.waypoints)} точках\n" if unknown_ceiling else ""
     terrain_info = route_terrain_metadata(data)
     if terrain_info:
-        coverage_note += f"Под рельефом: {terrain_info['below_ground_cells']} узлов; неизвестно: {terrain_info['unknown_cells']}\n"
+        coverage_note += f"0–4000 гп.м над рельефом модели + приземные поля; {terrain_info['in_domain_cells']} нативных узлов\n"
+        if terrain_info["points_without_domain_nodes"]:
+            coverage_note += f"Нет вертикального покрытия: {terrain_info['points_without_domain_nodes']} точек\n"
     return (
         f"✈️ GFS 0.25 · маршрутный профиль · {'Профи' if data.mode == 'pro' else 'Простой'}\n"
         f"🧭 {data.origin.label} → {data.destination.label}\n"
@@ -413,8 +417,13 @@ def route_terrain_metadata(data):
             status = level_status(audit, pressure, height if np.isfinite(height) else None)
             below += status == "below_ground"
             unknown += status == "unknown"
+    domain = route_domain_mask(data)
     return {"below_ground_cells": below, "unknown_cells": unknown,
-            "vertical_coordinate": "Zg MSL; above model surface in gpm",
+            "route_domain_version": ROUTE_DOMAIN_VERSION,
+            "route_domain_top_gpm": ROUTE_DOMAIN_TOP_GPM,
+            "in_domain_cells": int(domain.sum()),
+            "points_without_domain_nodes": int(np.count_nonzero(~domain.any(axis=0))),
+            "vertical_coordinate": "Zg MSL; Zg minus model surface Zg in gpm",
             "surface_references": [
                 point.terrain.metadata() if getattr(point, "terrain", None) is not None else None
                 for point in points
@@ -430,6 +439,7 @@ def route_csv_text(data: RouteProfileData) -> str:
         "icing_score", "turbulence_score", "surface_phenomena", "visibility_km", "ceiling_m", "cape_jkg",
         "cb_score", "route_risk_score", "route_risk_label", "risk_reasons", "ceiling_status",
         "level_status", "height_above_model_surface_gpm", "surface_zg_gpm", "surface_pressure_hpa",
+        "route_domain_status",
     ])
     for point in data.waypoints:
         ceiling = surface_ceiling(point.surface)
@@ -469,6 +479,8 @@ def route_csv_text(data: RouteProfileData) -> str:
                 _csv_value(height_agl, 1),
                 _csv_value(terrain.surface.zg_gpm, 3) if terrain is not None else "",
                 _csv_value(terrain.surface.pressure_hpa, 4) if terrain is not None else "",
+                ("outside" if status == "below_ground" else ("inside" if 0 <= height_agl <= ROUTE_DOMAIN_TOP_GPM else "outside")
+                 if np.isfinite(height_agl) else "unknown"),
             ])
     return output.getvalue()
 

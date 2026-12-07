@@ -15,6 +15,7 @@ import numpy as np
 
 from diagnostic_profile import add_profile_diagnostics, build_diagnostic_profile
 from vertical_coordinates import native_level_row
+from route_low_domain import route_domain_column, finite_max_or_zero
 
 
 _INSTALLED = False
@@ -45,14 +46,14 @@ def shear_severity(shear_ms_per_km: float) -> int:
 
 
 def vertical_risk_for_point(data: Any, point_index: int) -> int:
-    icing = np.asarray(data.icing_score[:, point_index], dtype=float)
-    turbulence = np.asarray(data.turbulence_score[:, point_index], dtype=float)
-    wind_values = np.asarray(data.wind_speed_ms[:, point_index], dtype=float)
+    icing = route_domain_column(data, "icing_score", point_index)
+    turbulence = route_domain_column(data, "turbulence_score", point_index)
+    wind_values = route_domain_column(data, "wind_speed_ms", point_index)
     finite_wind = wind_values[np.isfinite(wind_values)]
     max_wind = float(np.max(finite_wind)) if finite_wind.size else 0.0
 
-    max_icing = float(np.nanmax(icing)) if icing.size else 0.0
-    max_turbulence = float(np.nanmax(turbulence)) if turbulence.size else 0.0
+    max_icing = finite_max_or_zero(icing)
+    max_turbulence = finite_max_or_zero(turbulence)
 
     # Icing is evaluated at pressure levels; two adjacent high values indicate a
     # layer. Turbulence is a derivative/layer quantity and needs three nodes
@@ -131,11 +132,11 @@ def point_risk_reasons(data: Any, point_index: int) -> tuple[str, ...]:
     elif precip_rate is not None and precip_rate >= 0.2:
         reasons.append("осадки")
 
-    icing = np.asarray(data.icing_score[:, point_index], dtype=float)
-    turbulence = np.asarray(data.turbulence_score[:, point_index], dtype=float)
-    wind = np.asarray(data.wind_speed_ms[:, point_index], dtype=float)
-    max_icing = float(np.nanmax(icing)) if icing.size else 0.0
-    max_turbulence = float(np.nanmax(turbulence)) if turbulence.size else 0.0
+    icing = route_domain_column(data, "icing_score", point_index)
+    turbulence = route_domain_column(data, "turbulence_score", point_index)
+    wind = route_domain_column(data, "wind_speed_ms", point_index)
+    max_icing = finite_max_or_zero(icing)
+    max_turbulence = finite_max_or_zero(turbulence)
     finite_wind = wind[np.isfinite(wind)]
     max_wind = float(np.max(finite_wind)) if finite_wind.size else 0.0
     if max_icing >= 2:
@@ -150,8 +151,10 @@ def point_risk_reasons(data: Any, point_index: int) -> tuple[str, ...]:
         reasons.append("ветер ≥30 м/с")
     elif max_wind >= 20.0:
         reasons.append("сильный ветер")
+    if getattr(point, "terrain", None) is not None and not np.isfinite(wind).any():
+        reasons.append("нет пригодного ветра в слое 0–4000 гп.м")
     if not reasons:
-        reasons.append("значимых модельных рисков нет")
+        reasons.append("нет выделенных модельных сигналов")
     return tuple(dict.fromkeys(reasons))
 
 

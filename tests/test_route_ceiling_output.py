@@ -48,7 +48,7 @@ class RouteCeilingOutputTests(unittest.TestCase):
         reader = csv.DictReader(io.StringIO(route_csv_text(data)))
         rows = list(reader)
         self.assertIn("ceiling_status", reader.fieldnames)
-        self.assertEqual(reader.fieldnames[-4:], ["level_status", "height_above_model_surface_gpm", "surface_zg_gpm", "surface_pressure_hpa"])
+        self.assertEqual(reader.fieldnames[-5:], ["level_status", "height_above_model_surface_gpm", "surface_zg_gpm", "surface_pressure_hpa", "route_domain_status"])
         self.assertEqual([row["ceiling_m"] for row in rows], ["0", "", ""])
         self.assertEqual([row["ceiling_status"] for row in rows], ["present", "absent", "unknown"])
         self.assertTrue(all(None not in row for row in rows))

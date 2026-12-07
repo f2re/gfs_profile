@@ -174,7 +174,7 @@ def route_settings_text(state: dict[str, object]) -> str:
         f"🕒 вылет через +{lead} ч · прибытие около +{max_lead} ч\n"
         f"🚀 средняя скорость {speed} км/ч\n"
         f"🧩 сетка {spatial_step} км · {len(specs)} точек\n"
-        f"📊 режим {mode_name} · профиль до 500 гПа\n"
+        f"📊 режим {mode_name} · слой 0–4000 гп.м над рельефом модели\n"
         f"{warning}\n"
         f"Детализация: {alternatives}\n\n"
         "25 км — максимум деталей; 50/100 км — быстрее для длинного маршрута. "
