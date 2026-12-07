@@ -214,3 +214,15 @@ VK отдельно: confirmation/secret, `message_new`, `message_event`, geo, p
 Изменение messenger layer сопровождается актуализацией `README.md`, `TELEGRAM_BOT.md`, `MAX_BOT.md`, `VK_BOT.md`, а deploy/env — ещё и `DEPLOY.md`/env example.
 
 Gateway-фича готова, если один и тот же use-case работает во всех заявленных платформах, расчёты не дублируются, ошибки понятны, tests/smoke пройдены, diff просмотрен, а документация соответствует коду.
+
+## 13. Изолированная проработка агентной системы
+
+Ветка `feat/agent-product-rework` — явное исключение только для работ по агентной
+инфраструктуре и поэтапной переработке продукции; production и `telegram-bot`
+не меняются без отдельной приёмки. См. `docs/AGENT_PRODUCT_REWORK.md`.
+После фактической установки комплекта v1 читать
+`docs/agents/gfs-team/CONSTITUTION.md`, `SYSTEM.md`, `ONTOLOGY.md` и
+`contracts/WORKFLOW.md` в этом каталоге. Не подменять реальные agent receipts
+самоотчётом одного контекста. До установки статус blocked; существующая
+специализация Messenger Gateway Agent сохраняется. Перед критическими
+изменениями независимая проверка и owner gate обязательны.
