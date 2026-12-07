@@ -87,9 +87,11 @@ def main():
     print(f"Pinned GFS run {run.date} {run.cycle}Z, +36 available", flush=True)
     if args.group == "point":
         from messenger.aero_service import build_aero_product_result
+        from low_altitude_sample import build_low_altitude_sample
         tasks = [
             ("profile", lambda: build_profile_product(MOSCOW, 24, run=run, progress_callback=progress)),
             ("aero", lambda: build_aero_product_result(MOSCOW, 24, run=run, progress_callback=progress)),
+            ("low_altitude_research", lambda: build_low_altitude_sample(MOSCOW, run, 24)),
         ]
     elif args.group == "time":
         from messenger.cloudgram_service import build_cloudgram_product_result

@@ -11,3 +11,5 @@
 | independent-verifier | независимая проверка; не передавать заключение автора | закрытая рубрика, контрпримеры, отдельный контекст |
 
 После приёмки PILOT-003: profile/aero → windgram/cloudgram → route/icing → meteogram/map → monitoring/provider contract. Текущая работа не утверждает, что эти этапы выполнены.
+
+Параллельная ограниченная задача по представлению: [PILOT-004](PILOT-004/task.json). Разрешена отдельная исследовательская генерация, не изменение научных порогов и не подключение в production. Статус native delegation: blocked.
