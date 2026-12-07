@@ -108,13 +108,24 @@ def main():
         from icing_config import IcingRequest
         from messenger.icing_service import build_icing_product_result
         from messenger.map_service import build_map_product_result
-        from messenger.route_service import build_route_product_result
+        from messenger.route_service import build_route_product_result, build_route_profile_data
+        from route_profile_mobile import render_route_page
+        from messenger.contracts import CommonProductResult, ProductAttachment
         def icing(product):
             return build_icing_product_result(
                 IcingRequest(product=product, lead=24, bbox=BBOX, run=run, point=(MOSCOW.lat, MOSCOW.lon)),
                 progress_callback=progress,
             )
+        def focus_route():
+            data = build_route_profile_data(run, MOSCOW, TULA, 24, mode="pro", spatial_step_km=50)
+            path = render_route_page(data, tuple(range(min(5, len(data.waypoints)))), kind="core", top=2000)
+            summary = "Исследовательское увеличение 0–2 км; R относится к общему слою 0–4 км"
+            return CommonProductResult(product="route_focus_research", summary=summary,
+                attachments=[ProductAttachment("image",path,path.name,summary,"image/png")],
+                metadata={"experimental": True, "model":"GFS 0.25","run_date":run.date,"run_cycle":run.cycle,
+                          "display_domain_gpm":[0,2000],"risk_domain_gpm":[0,4000]})
         tasks = [
+            ("route_focus_2km", focus_route),
             ("icing_composite", lambda: icing("composite")),
             ("icing_godske_sum", lambda: icing("godske_sum")),
             ("route_pro", lambda: build_route_product_result(MOSCOW, TULA, 24, mode="pro", spatial_step_km=50, run=run, progress_callback=progress)),

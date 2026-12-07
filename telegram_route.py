@@ -32,7 +32,7 @@ from route_profile_contract import (
     validate_spatial_step,
 )
 import route_profile_vertical_policy  # noqa: F401
-from route_profile_plot import write_route_profile_png
+from route_profile_rendering import write_route_product_attachments
 from telegram_file_send import reply_png_file
 from user_location_session import remember_location
 
@@ -246,7 +246,7 @@ async def run_route_product(message, origin: GeoPoint, destination: GeoPoint, pa
         f"🕒 вылет +{parsed.departure_lead} ч · до +{max_lead} ч\n"
         f"{warning}Выбираю опубликованный цикл GFS…"
     )
-    png_path: Path | None = None
+    route_outputs = []
     csv_path: Path | None = None
     selected_run: GfsRun | None = None
     user_id = int(getattr(user or getattr(message, "from_user", None), "id", 0) or 0) or None
@@ -283,25 +283,29 @@ async def run_route_product(message, origin: GeoPoint, destination: GeoPoint, pa
                 spatial_step_km=parsed.spatial_step_km,
             )
             progress_callback({"stage": "plot_start", "message": "строю маршрутный PNG"})
-            png = write_route_profile_png(data)
-            csv_file = write_route_csv(data)
+            outputs = write_route_product_attachments(data)
+            try:
+                csv_file = write_route_csv(data)
+            except Exception:
+                for attachment in outputs: attachment.path.unlink(missing_ok=True)
+                raise
             progress_callback({"stage": "plot_done", "message": "PNG и CSV готовы"})
-            return data, png, csv_file
+            return data, outputs, csv_file
 
         if _GFS_SEMAPHORE is None:
-            data, png_path, csv_path = await run_product_with_progress(status, header, worker)
+            data, route_outputs, csv_path = await run_product_with_progress(status, header, worker)
         else:
             async with _GFS_SEMAPHORE:
-                data, png_path, csv_path = await run_product_with_progress(status, header, worker)
+                data, route_outputs, csv_path = await run_product_with_progress(status, header, worker)
         await status.edit_text(route_summary(data))
-        await reply_png_file(
-            message,
-            png_path,
-            caption=f"PNG · ROUTE {parsed.mode.upper()} · GFS {selected_run.date} {selected_run.cycle}Z · {origin.label} → {destination.label} · {distance:.0f} км · сетка {parsed.spatial_step_km} км",
-            prefer_photo=True,
-        )
+        for attachment in route_outputs:
+            if attachment.kind == "image":
+                await reply_png_file(message, attachment.path, caption=attachment.caption, prefer_photo=True)
+            else:
+                with attachment.path.open("rb") as file_obj:
+                    await message.reply_document(document=InputFile(file_obj, filename=attachment.filename), caption=attachment.caption)
         with csv_path.open("rb") as file_obj:
-            await message.reply_document(document=InputFile(file_obj, filename=csv_path.name), caption="CSV · точки маршрута, ETA, уровни до 500 гПа и диагностические риски")
+            await message.reply_document(document=InputFile(file_obj, filename=csv_path.name), caption="CSV · нативные уровни, область 0–4 км, ETA и диагностика")
         command = html.escape(_repeat_command(data, parsed))
         await message.reply_text("📋 Повторить расчёт:\n" f"<code>{command}</code>", parse_mode=ParseMode.HTML)
         record_request_finish(request_id, status="ok", duration_ms=int((time.perf_counter() - started) * 1000))
@@ -315,8 +319,8 @@ async def run_route_product(message, origin: GeoPoint, destination: GeoPoint, pa
         await status.edit_text(f"Непредвиденная ошибка: {exc}")
         return False
     finally:
-        if png_path:
-            png_path.unlink(missing_ok=True)
+        for attachment in route_outputs:
+            attachment.path.unlink(missing_ok=True)
         if csv_path:
             csv_path.unlink(missing_ok=True)
 
