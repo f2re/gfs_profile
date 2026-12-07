@@ -148,16 +148,15 @@ def add_wind_glyph(ax,x,z,speed,direction,*,pro=False,label_z=None):
     return _add_box(ax,box,(x,z),None if label_z is None else (x,label_z))
 
 
-def draw_wind_scale(ax):
+def draw_wind_scale(ax, *, start=.43, end=1., bottom=1.018, height=.027, label_y=1.053):
     """Speed breakpoints in a compact strip; avoid adjacent range labels."""
     from matplotlib.patches import Rectangle
-    start=.43
-    step=(1-start)/len(WIND_COLORS)
+    step=(end-start)/len(WIND_COLORS)
     for i,color in enumerate(WIND_COLORS):
         x=start+i*step
-        ax.add_patch(Rectangle((x,1.018),step-.004,.027,transform=ax.transAxes,
+        ax.add_patch(Rectangle((x,bottom),step-.004,height,transform=ax.transAxes,
                                fc=color,ec="#7895A6",lw=.4,clip_on=False,zorder=5))
     for i,bound in enumerate(WIND_BOUNDS[:-1]):
-        ax.text(start+i*step,1.053,f"{bound}"+("+" if i==len(WIND_COLORS)-1 else ""),
+        ax.text(start+i*step,label_y,f"{bound}"+("+" if i==len(WIND_COLORS)-1 else ""),
                 ha="center",va="bottom",fontsize=10.3,color=WIND_INK,
                 transform=ax.transAxes,clip_on=False)

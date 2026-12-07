@@ -21,7 +21,7 @@ from plot_style import (
 )
 from time_guides_plot import draw_utc_day_guides
 from windgram_product import WindgramData, normalize_windgram_param, windgram_matrices
-from wind_visual import (add_direction_symbol, wind_speed_label, wind_palette, contrasting_ink, wind_flow_unit)
+from wind_visual import (add_direction_symbol, wind_speed_label, wind_palette, contrasting_ink, wind_flow_unit, draw_wind_scale)
 from product_visual_style import PAPER, INK, MUTED, MISSING, DIVIDER
 from time_blocks import utc_day_blocks
 
@@ -156,6 +156,9 @@ def _write_short_windgram(data, selected_param):
     try:
         heading={"wind":"ВЕТЕР","temp":"ТЕМПЕРАТУРА","rh":"ВЛАЖНОСТЬ"}[selected_param]
         fig.text(.045,.978,heading+" × ДАВЛЕНИЕ",fontsize=13,weight="bold",color=MUTED,va="top")
+        if selected_param=="wind":
+            scale_ax=fig.add_axes([.55,.957,.42,.021]); scale_ax.set_axis_off()
+            draw_wind_scale(scale_ax,start=0.,end=1.,bottom=.03,height=.24,label_y=.32)
         fig.text(.045,.943,f"{data.model_label} · {data.run.date} {data.run.cycle}Z",fontsize=14.4,weight="bold",color=INK,va="top")
         fig.text(.045,.912,f"Узел {data.grid_lat:.2f}°, {data.grid_lon:.2f}° · UTC · +{data.leads[0]}…+{data.leads[-1]} ч",fontsize=10.8,color=INK,va="top")
         ax=fig.add_axes([.229,.142,.743,.715])

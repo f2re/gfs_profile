@@ -87,6 +87,27 @@ def select_label_indices(heights,candidates,*,top,axis_inches,font=12.5,priority
     return set(chosen)
 
 
+def wind_label_priorities(values, candidates):
+    """Protect the lowest available node before resolving label collisions.
+
+    The native markers are not altered. Peak speed, missing state and top
+    coverage are preferred next, subject to the available display space.
+    """
+    values=np.asarray(values,float)
+    ids=np.asarray(candidates,dtype=int)
+    priority=np.zeros(len(values),dtype=float)
+    if ids.size:
+        finite=ids[np.isfinite(values[ids])]
+        if finite.size:
+            ranked=finite[np.argsort(values[finite],kind="stable")]
+            priority[ranked]=np.arange(len(ranked),dtype=float)/max(1,len(ranked))
+            priority[finite[np.argmax(values[finite])]]+=3
+        priority[ids[~np.isfinite(values[ids])]]+=2
+        priority[ids[-1]]+=1
+        priority[ids[0]]+=8
+    return priority
+
+
 def _align(y,top):
     return "bottom" if y<=120 else "top" if y>=top-120 else "center"
 
@@ -163,9 +184,9 @@ def _node_labels(ax,data,indices,h,top,kind,pro):
         if kind=="wind":
             values=np.asarray(data.wind_speed_ms[:,j],float)
             dirs=np.asarray(data.wind_dir_deg[:,j],float)
-            priority=np.where(np.isfinite(values),values,-1)
             _continuous_column(ax,x,z,values,top,_wind_bg,u=data.u_wind_ms[:,j],v=data.v_wind_ms[:,j],alpha=.90)
             candidates=np.flatnonzero(valid)
+            priority=wind_label_priorities(values,candidates)
             chosen=select_label_indices(z,candidates,top=top,axis_inches=axis_inches,font=GLYPH_H_PT,
                                         priority=priority)
             # Native height ticks are retained even when the label would collide.

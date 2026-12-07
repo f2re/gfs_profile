@@ -10,6 +10,7 @@ from test_windgram_plot import cell
 from windgram_product import WindgramData
 from windgram_plot import write_windgram_png
 from gfs_core import GfsRun
+from route_profile_mobile import select_label_indices, wind_label_priorities
 from cloudgram_render import write_cloudgram_png
 
 
@@ -23,6 +24,15 @@ class ProductVisualHierarchyTests(unittest.TestCase):
         self.assertNotEqual(visibility_tint(.4),visibility_tint(8))
         self.assertEqual(ceiling_tint(None,"unknown"),MISSING)
         self.assertNotEqual(ceiling_tint(None,"absent"),MISSING)
+
+    def test_lowest_wind_label_survives_collision(self):
+        heights=[60.,260.,800.,1400.,1900.]
+        values=[4.,14.,12.,17.,15.]
+        p=wind_label_priorities(values,range(5))
+        labels=select_label_indices(heights,range(5),top=2000,axis_inches=3,font=22,priority=p)
+        self.assertIn(0,labels)
+        self.assertIn(3,labels)
+        self.assertNotIn(1,labels)
 
     def test_precipitation_not_silently_rounded_to_zero(self):
         self.assertEqual(precip_amount_text(0),"0")
