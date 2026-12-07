@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ceiling_status import GFS_NO_CEILING_M, GFS_NO_CEILING_TOLERANCE_M, native_ceiling
 from gfs_core import GfsProfileError, GfsRun, ProgressCallback, canonical_leads
 from gfs_subset import (
     GribFieldSelector,
@@ -24,8 +25,6 @@ CLOUDGRAM_DEFAULT_TO = 72
 CLOUDGRAM_DEFAULT_STEP = 3
 CLOUDGRAM_MAX_TO = 120
 CAPE_LAYER_PA = 18000.0
-GFS_NO_CEILING_M = 20000.0
-GFS_NO_CEILING_TOLERANCE_M = 1.0
 
 CLOUDGRAM_VARIABLES = (
     "LCDC",
@@ -264,13 +263,7 @@ def _cape_cin_180(datasets) -> tuple[float | None, float | None, str]:
 
 
 def _is_no_ceiling_value(value: float | None) -> bool:
-    if value is None:
-        return False
-    try:
-        numeric = float(value)
-    except (TypeError, ValueError):
-        return False
-    return math.isfinite(numeric) and numeric >= GFS_NO_CEILING_M - GFS_NO_CEILING_TOLERANCE_M
+    return native_ceiling(value).status == "absent"
 
 
 def _ceiling_agl(datasets) -> tuple[float | None, float | None, float | None]:
@@ -300,12 +293,8 @@ def _ceiling_agl(datasets) -> tuple[float | None, float | None, float | None]:
         ceiling_value = float(ceiling_source)
     except (TypeError, ValueError):
         return None, ceiling_source, surface_value
-    if not math.isfinite(ceiling_value) or abs(ceiling_value) > 1e8 or ceiling_value < 0:
-        return None, ceiling_source, surface_value
-    if _is_no_ceiling_value(ceiling_value):
-        return None, ceiling_value, surface_value
     # NCEP UPP cloudCeiling HGT is already metres above the surface (AGL).
-    return ceiling_value, ceiling_value, surface_value
+    return native_ceiling(ceiling_value).agl_m, ceiling_value, surface_value
 
 def _read_cloudgram_cell(
     run: GfsRun,

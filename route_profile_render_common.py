@@ -142,7 +142,7 @@ def draw_header(fig, data: RouteProfileData, *, professional: bool) -> None:
 def draw_mode_footer(fig) -> None:
     add_footer(
         fig,
-        "GFS data · высоты MSL · оценка участков по исходным точкам",
+        "GFS data · высоты MSL · ВНГО AGL · ?/* — нет/неполные данные ВНГО",
         y=0.012,
     )
 

@@ -47,7 +47,7 @@ def _pro_footer(data: CloudgramData) -> str:
     intervals = sorted({float(cell.precip_interval_hours) for cell in data.cells if cell.precip_interval_hours is not None})
     interval_text = "/".join(f"{value:g}" for value in intervals) + " ч" if intervals else "интервал"
     return (
-        f"GFS data · осадки за {interval_text} · ВНГО над землёй; 20 000 м = потолка нет\n"
+        f"GFS data · осадки за {interval_text} · ВНГО AGL: нет — потолка нет, — — нет данных\n"
         f"Конвективный потенциал 0–3 · опасность 0–4; максимум {max_hazard}{missing}"
     )
 

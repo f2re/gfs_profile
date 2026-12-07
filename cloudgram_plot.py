@@ -5,7 +5,8 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from cloudgram_product import CloudgramCell, CloudgramData, _is_no_ceiling_value
+from ceiling_status import surface_ceiling
+from cloudgram_product import CloudgramCell, CloudgramData
 from plot_style import (
     METEO,
     PRECIP_TYPE_COLORS,
@@ -302,10 +303,11 @@ def _pro_cell(row: CloudgramRow, cell: CloudgramCell):
         return _binned_color(value, VIS_BOUNDS, VIS_COLORS), _vis_text(value), value_text_color(value, param="visibility")
 
     if row.key == "ceiling":
-        value = cell.ceiling_m
+        ceiling = surface_ceiling(cell)
+        value = ceiling.agl_m
         cmap, norm = ceiling_cmap_and_norm()
         if value is None:
-            if _is_no_ceiling_value(cell.ceiling_msl_gpm):
+            if ceiling.status == "absent":
                 return "#FFFFFF", "нет", METEO.axis_text
             return "#E6EBF1", "—", METEO.axis_text
         return cmap(norm(value)), _ceiling_text(value), value_text_color(value, param="ceiling")

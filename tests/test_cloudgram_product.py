@@ -99,6 +99,14 @@ class CloudgramProductTests(unittest.TestCase):
         self.assertEqual(source, 0.0)
         self.assertFalse(_is_no_ceiling_value(source))
 
+    def test_invalid_ceiling_is_unknown_not_no_ceiling(self) -> None:
+        for raw in (20002.0, 1e20, -1.0):
+            with self.subTest(raw=raw):
+                datasets = [_scalar_dataset("gh_ceiling", raw, short_name="gh", type_of_level="cloudCeiling")]
+                agl, source, _surface = _ceiling_agl(datasets)
+                self.assertIsNone(agl)
+                self.assertFalse(_is_no_ceiling_value(source))
+
     def test_cape_cin_use_180_0_hpa_layer(self) -> None:
         datasets = [
             _scalar_dataset("cape_surface", 300.0, short_name="cape", type_of_level="surface"),

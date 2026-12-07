@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 
 from aviation_style import risk_label
+from ceiling_status import surface_ceiling
 from cloudgram_product import CloudgramCell, _read_cloudgram_cell
 from geocode import GeoPoint
 from gfs_core import GfsProfileError, GfsRun, ProgressCallback, build_profile, canonical_leads
@@ -386,6 +387,8 @@ def route_summary(data: RouteProfileData) -> str:
     worst_points = [point for point in data.waypoints if point.risk_score == data.max_risk]
     worst = worst_points[0] if worst_points else data.waypoints[0]
     reasons = ", ".join(worst.risk_reasons[:4])
+    unknown_ceiling = sum(surface_ceiling(point.surface).status == "unknown" for point in data.waypoints)
+    coverage_note = f"ВНГО: нет данных в {unknown_ceiling}/{len(data.waypoints)} точках\n" if unknown_ceiling else ""
     return (
         f"✈️ GFS 0.25 · маршрутный профиль · {'Профи' if data.mode == 'pro' else 'Простой'}\n"
         f"🧭 {data.origin.label} → {data.destination.label}\n"
@@ -393,6 +396,7 @@ def route_summary(data: RouteProfileData) -> str:
         f"📏 {data.total_distance_km:.0f} км · {data.duration_hours:.1f} ч · {data.speed_kmh} км/ч · точек {len(data.waypoints)}\n"
         f"🚦 {risk_label(data.max_risk)} · худший участок около {worst.distance_km:.0f} км: {reasons}\n"
         f"🟢/🟡/🟠/🔴 точек: {counts[0]}/{counts[1]}/{counts[2]}/{counts[3]}\n"
+        f"{coverage_note}"
         "GFS data"
     )
 
@@ -404,9 +408,10 @@ def route_csv_text(data: RouteProfileData) -> str:
         "point", "distance_km", "elapsed_h", "lead_h", "valid_utc", "lat", "lon", "grid_lat", "grid_lon",
         "pressure_hpa", "height_m", "temperature_c", "rh_pct", "wind_speed_ms", "wind_dir_deg",
         "icing_score", "turbulence_score", "surface_phenomena", "visibility_km", "ceiling_m", "cape_jkg",
-        "cb_score", "route_risk_score", "route_risk_label", "risk_reasons",
+        "cb_score", "route_risk_score", "route_risk_label", "risk_reasons", "ceiling_status",
     ])
     for point in data.waypoints:
+        ceiling = surface_ceiling(point.surface)
         for level_index, level in enumerate(data.levels_hpa):
             writer.writerow([
                 point.index,
@@ -428,12 +433,13 @@ def route_csv_text(data: RouteProfileData) -> str:
                 int(data.turbulence_score[level_index, point.index]),
                 point.surface.phenomena,
                 "" if point.surface.visibility_km is None else f"{point.surface.visibility_km:.1f}",
-                "" if point.surface.ceiling_m is None else f"{point.surface.ceiling_m:.0f}",
+                "" if ceiling.agl_m is None else f"{ceiling.agl_m:.0f}",
                 "" if point.surface.cape_jkg is None else f"{point.surface.cape_jkg:.0f}",
                 point.surface.cb_score,
                 point.risk_score,
                 risk_label(point.risk_score, short=True),
                 "; ".join(point.risk_reasons),
+                ceiling.status,
             ])
     return output.getvalue()
 
