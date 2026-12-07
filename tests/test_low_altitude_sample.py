@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import unittest
 
+import numpy as np
 import pandas as pd
 
 from low_altitude_sample import lower_profile
+from low_altitude_render import profile_curve, uncovered_intervals
 
 
 class LowAltitudeSampleTests(unittest.TestCase):
@@ -18,6 +20,19 @@ class LowAltitudeSampleTests(unittest.TestCase):
         self.assertEqual((zs, ps), (800, 920))
         self.assertEqual(rows["height_above_model_surface_gpm"].tolist(), [200, 700, 3700])
         self.assertEqual(len(frame), 7)
+
+    def test_missing_native_interval_is_not_drawn_as_covered(self):
+        frame = pd.DataFrame({
+            "pressure_hpa": [950, 900, 850],
+            "height_above_model_surface_gpm": [100., 600., 1100.],
+            "temperature_c": [0., -5., -8.],
+        })
+        levels = (950, 925, 900, 850)
+        values, heights = profile_curve(frame, "temperature_c", levels)
+        self.assertTrue(np.isnan(values[1]))
+        self.assertTrue(np.isnan(heights[1]))
+        self.assertIn((100., 600.), uncovered_intervals(frame, levels, 4000.))
+        self.assertIn((1100., 4000.), uncovered_intervals(frame, levels, 4000.))
 
     def test_refuse_missing_terrain(self):
         frame = pd.DataFrame({"level_source": ["GFS isobaric"], "geopotential_height_m": [1500],

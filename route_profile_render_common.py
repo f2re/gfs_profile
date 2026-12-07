@@ -88,8 +88,21 @@ def configure_axis(
     ax.set_xticks(xticks)
     ax.set_xticklabels([f"{value:.0f} км" for value in xticks], fontsize=7.2)
     style_axis(ax, grid=True)
-    # Unsupported cells remain grey rather than indicating clear conditions.
-    ax.set_facecolor("#e6e9ed")
+    # Mark unsupported cells only: a grey axis background would also alter
+    # the transparent temperature colours and falsely imply missing coverage.
+    from matplotlib.colors import ListedColormap
+
+    ax.set_facecolor("white")
+    unavailable = ~np.isfinite(grid.temperature_c)
+    if unavailable.any():
+        coverage = np.ma.masked_where(~unavailable, np.ones(unavailable.shape))
+        ax.pcolormesh(grid.x_km, grid.pressure_hpa, coverage, shading="auto",
+                      cmap=ListedColormap(["#D8DFE4"]), vmin=0, vmax=1, zorder=1)
+    points = data.waypoints
+    if points and all(getattr(point, "terrain", None) is not None for point in points):
+        ax.plot([point.distance_km for point in points],
+                [point.terrain.surface.pressure_hpa for point in points],
+                color="#765632", linewidth=1.3, linestyle="--", zorder=9)
     ax.grid(
         True,
         color=PALETTE.grid,
@@ -144,7 +157,7 @@ def draw_header(fig, data: RouteProfileData, *, professional: bool) -> None:
 def draw_mode_footer(fig) -> None:
     add_footer(
         fig,
-        "GFS data · Zg MSL · ВНГО AGL · серое поле: нет покрытия · ?/*: ВНГО неизвестен/неполон",
+        "GFS data · Zg MSL · ВНГО AGL · серое: нет покрытия T · пунктир: Ps модели · ?/*: ВНГО неизвестен/неполон",
         y=0.012,
     )
 

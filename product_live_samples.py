@@ -22,6 +22,7 @@ from messenger.profile_service import build_profile_product, cleanup_product_res
 
 MOSCOW = GeoPoint(55.75, 37.62, "Москва", "acceptance")
 TULA = GeoPoint(54.193, 37.617, "Тула", "acceptance")
+MOUNTAIN = GeoPoint(43.35, 42.45, "Кавказ, горный контроль", "acceptance")
 BBOX = (25.0, 50.0, 50.0, 65.0)
 
 
@@ -92,6 +93,7 @@ def main():
             ("profile", lambda: build_profile_product(MOSCOW, 24, run=run, progress_callback=progress)),
             ("aero", lambda: build_aero_product_result(MOSCOW, 24, run=run, progress_callback=progress)),
             ("low_altitude_research", lambda: build_low_altitude_sample(MOSCOW, run, 24)),
+            ("low_altitude_mountain", lambda: build_low_altitude_sample(MOUNTAIN, run, 24)),
         ]
     elif args.group == "time":
         from messenger.cloudgram_service import build_cloudgram_product_result

@@ -14,9 +14,10 @@ import pandas as pd
 from messenger.contracts import CommonProductResult, ProductAttachment
 from plot_style import METEO, apply_meteo_rcparams, style_axis
 from vertical_coordinates import ModelSurface, screen_native_levels, HEIGHT_COLUMN
+from low_altitude_render import render_mobile_profile, profile_curve, uncovered_intervals
 
 TOP_M = 4000.0
-LEVELS = (1000, 975, 950, 925, 900, 850, 800, 750, 700, 650, 600, 550, 500)
+LEVELS = (1000, 975, 950, 925, 900, 850, 800, 750, 700, 650, 600, 550, 500, 450, 400, 350, 300)
 SURFACE_SOURCE = "GFS surface/2 m/10 m"
 
 
@@ -57,7 +58,7 @@ def render_lower_profile(result, rows, zs, ps, path):
     try:
         fig.text(.055, .965, "Нижняя атмосфера", fontsize=24, fontweight="bold",
                  color=METEO.axis_text, va="top")
-        fig.text(.055, .920, "0–4000 м над модельным рельефом · GFS 0.25°",
+        fig.text(.055, .920, "0–4000 гп.м над модельным рельефом · GFS 0.25°",
                  fontsize=12.5, color=METEO.axis_text, va="top")
         fig.text(.055, .889, f"Run {result.run.date} {result.run.cycle}Z  ·  +{result.lead_hour} ч  →  {result.valid_time_utc:%d.%m %H:%M} UTC",
                  fontsize=11, color=METEO.axis_text, va="top")
@@ -69,15 +70,14 @@ def render_lower_profile(result, rows, zs, ps, path):
             ax.set_ylim(0, TOP_M)
             ax.yaxis.set_major_locator(MultipleLocator(500))
             # Coverage is explicit; no profile is filled below/above the native samples.
-            if z[0] > 0:
-                ax.axhspan(0, z[0], color="#AAB6C1", alpha=.25, zorder=0)
-            if z[-1] < TOP_M:
-                ax.axhspan(z[-1], TOP_M, color="#AAB6C1", alpha=.25, zorder=0)
+            for a, b in uncovered_intervals(rows, LEVELS, TOP_M):
+                ax.axhspan(a, b, color="#AAB6C1", alpha=.25, zorder=0)
             ax.tick_params(labelsize=10)
 
         ax = axes[0]
-        ax.plot(rows["temperature_c"], z, "o-", ms=3.5, lw=2, color=METEO.temperature, label="T")
-        ax.plot(rows["dewpoint_c"], z, "o-", ms=3.2, lw=1.8, color=METEO.dewpoint, label="Td")
+        for variable, color, label in (("temperature_c", METEO.temperature, "T"), ("dewpoint_c", METEO.dewpoint, "Td")):
+            values, heights = profile_curve(rows, variable, LEVELS)
+            ax.plot(values, heights, "o-", ms=3.2, lw=1.8, color=color, label=label)
         ax.axvline(0, color=METEO.freezing, lw=1, ls="--")
         ax.set_title("T / Td, °C", fontsize=13, fontweight="bold")
         ax.set_ylabel("Zg над рельефом, гп.м", fontsize=11)
@@ -85,16 +85,17 @@ def render_lower_profile(result, rows, zs, ps, path):
         ax.legend(loc="upper left", fontsize=10)
 
         ax = axes[1]
-        rh = rows["relative_humidity_pct"].to_numpy(dtype=float)
-        ax.plot(rh, z, "o-", ms=3.2, lw=2, color=METEO.humidity)
-        ax.fill_betweenx(z, 0, rh, alpha=.16, color=METEO.humidity)
+        rh, heights = profile_curve(rows, "relative_humidity_pct", LEVELS)
+        ax.plot(rh, heights, "o-", ms=3.2, lw=2, color=METEO.humidity)
+        ax.fill_betweenx(heights, 0, rh, alpha=.16, color=METEO.humidity)
         ax.set_xlim(0, 100)
         ax.set_xticks([0, 50, 100])
         ax.set_title("RH, %", fontsize=13, fontweight="bold")
 
         ax = axes[2]
         speed = rows["wind_speed_ms"].to_numpy(dtype=float)
-        ax.plot(speed, z, "o-", ms=3.2, lw=2, color=METEO.wind)
+        values, heights = profile_curve(rows, "wind_speed_ms", LEVELS)
+        ax.plot(values, heights, "o-", ms=3.2, lw=2, color=METEO.wind)
         ax.set_xlim(left=0)
         ax.xaxis.set_major_locator(MaxNLocator(4))
         ax.set_title("V, м/с", fontsize=13, fontweight="bold")
@@ -128,19 +129,19 @@ def render_lower_profile(result, rows, zs, ps, path):
 
 
 def build_low_altitude_sample(point, run, lead=24):
-    from diagnostic_profile import build_diagnostic_profile
+    from gfs_product_core import build_profile_for_levels
 
-    result = build_diagnostic_profile(run, lead, point.lat, point.lon,
-                                      levels_hpa=LEVELS, include_surface_row=True)
+    result = build_profile_for_levels(run, lead, point.lat, point.lon, levels_hpa=LEVELS)
     rows, zs, ps = lower_profile(result.dataframe, terrain=result.terrain)
     paths = []
     try:
-        for suffix in (".png", ".csv"):
+        for suffix in (".png", ".png", ".csv"):
             handle = tempfile.NamedTemporaryFile(prefix="gfs_low_altitude_sample_", suffix=suffix, delete=False)
             paths.append(Path(handle.name))
             handle.close()
-        png, csv = paths
-        render_lower_profile(result, rows, zs, ps, png)
+        png, detail, csv = paths
+        render_mobile_profile(result, rows, zs, ps, png, requested_levels=LEVELS, top=TOP_M)
+        render_lower_profile(result, rows, zs, ps, detail)
         columns = ["pressure_hpa", "geopotential_height_m", "height_above_model_surface_gpm",
                    "temperature_c", "dewpoint_c", "relative_humidity_pct",
                    "u_wind_ms", "v_wind_ms", "wind_dir_deg", "wind_speed_ms"]
@@ -158,6 +159,9 @@ def build_low_altitude_sample(point, run, lead=24):
             "coverage_gpm": [float(rows["height_above_model_surface_gpm"].min()),
                              float(rows["height_above_model_surface_gpm"].max())],
             "surface_wind_not_used": True, "no_extrapolation": True,
+            "terrain": result.terrain.metadata(),
+            "views": ["portrait", "four_panel"],
+            "interior_gaps_gpm": uncovered_intervals(rows, LEVELS, TOP_M),
         }
         summary = (f"Нижняя атмосфера · 0–4000 гп.м над модельным рельефом\n"
                    f"GFS {run.date} {run.cycle}Z · +{lead} · {result.valid_time_utc:%d.%m %H:%M} UTC\n"
@@ -166,6 +170,7 @@ def build_low_altitude_sample(point, run, lead=24):
         return CommonProductResult(
             product="low_altitude_research_sample", summary=summary, metadata=metadata,
             attachments=[ProductAttachment("image", png, png.name, summary, "image/png"),
+                         ProductAttachment("image", detail, detail.name, "Расширенный вид", "image/png"),
                          ProductAttachment("file", csv, csv.name, "Нативные уровни", "text/csv")],
         )
     except Exception:

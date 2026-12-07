@@ -87,6 +87,8 @@ def screen_native_levels(frame: pd.DataFrame, surface: ModelSurface):
     keep = finite & ~below
     out = frame.loc[keep].copy()
     out[HEIGHT_COLUMN] = out["geopotential_height_m"] - surface.zg_gpm
+    if "level_source" not in out:
+        out["level_source"] = "GFS isobaric"
     audit = TerrainAudit(surface, tuple(sorted(set(float(v) for v in p[below]), reverse=True)),
                          int(np.count_nonzero(~finite)))
     return out.reset_index(drop=True), audit
