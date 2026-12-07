@@ -14,7 +14,7 @@ import pandas as pd
 from messenger.contracts import CommonProductResult, ProductAttachment
 from plot_style import METEO, apply_meteo_rcparams, style_axis
 from vertical_coordinates import ModelSurface, screen_native_levels, HEIGHT_COLUMN
-from low_altitude_render import render_mobile_profile, profile_curve, uncovered_intervals
+from low_altitude_render import render_mobile_profile, profile_curve, uncovered_intervals, inward_label_alignment
 
 TOP_M = 4000.0
 LEVELS = (1000, 975, 950, 925, 900, 850, 800, 750, 700, 650, 600, 550, 500, 450, 400, 350, 300)
@@ -112,7 +112,7 @@ def render_lower_profile(result, rows, zs, ps, path):
             if height - last < 270 or not np.isfinite([direction, velocity]).all():
                 continue
             ax.text(.50, height, f"{round(direction)%360:03d}° / {velocity:.1f}",
-                    ha="center", va="center", fontsize=10, color=METEO.axis_text)
+                    ha="center", va=inward_label_alignment(height, TOP_M), fontsize=10, color=METEO.axis_text, clip_on=True)
             last = height
 
         finite_speed = speed[np.isfinite(speed)]

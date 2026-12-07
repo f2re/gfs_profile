@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 
 from low_altitude_sample import lower_profile
-from low_altitude_render import profile_curve, uncovered_intervals
+from low_altitude_render import profile_curve, uncovered_intervals, inward_label_alignment
 
 
 class LowAltitudeSampleTests(unittest.TestCase):
@@ -33,6 +33,11 @@ class LowAltitudeSampleTests(unittest.TestCase):
         self.assertTrue(np.isnan(heights[1]))
         self.assertIn((100., 600.), uncovered_intervals(frame, levels, 4000.))
         self.assertIn((1100., 4000.), uncovered_intervals(frame, levels, 4000.))
+
+    def test_labels_extend_inward_at_plot_boundaries(self):
+        self.assertEqual(inward_label_alignment(3935, 4000), "top")
+        self.assertEqual(inward_label_alignment(96, 4000), "bottom")
+        self.assertEqual(inward_label_alignment(2000, 4000), "center")
 
     def test_refuse_missing_terrain(self):
         frame = pd.DataFrame({"level_source": ["GFS isobaric"], "geopotential_height_m": [1500],

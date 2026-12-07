@@ -157,7 +157,7 @@ def draw_header(fig, data: RouteProfileData, *, professional: bool) -> None:
 def draw_mode_footer(fig) -> None:
     add_footer(
         fig,
-        "GFS data · Zg MSL · ВНГО AGL · серое: нет покрытия T · пунктир: Ps модели · ?/*: ВНГО неизвестен/неполон",
+        "GFS data · Zg MSL · ВНГО AGL · серое: нет покрытия T · коричн. пунктир: Ps модели · ?/*: ВНГО неизвестен/неполон",
         y=0.012,
     )
 

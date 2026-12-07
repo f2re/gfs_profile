@@ -70,3 +70,7 @@ Acceptance: original 16 cases (typical/boundary/failure), requirement matrix R01
 ## Follow-up 2026-12-07
 
 See [PILOT-001 report](agent-work/PILOT-001/REPORT.md) for confirmed source and trace findings. Candidate fixes 4912b249 and ed655978 preserve explicit ceiling quality and resolve the common route builder/renderer on every transport. Five isolated ceiling contract tests passed; no full project test, live GRIB, native agent run or release is claimed. [PILOT-002](agent-work/PILOT-002/task.json) is the acceptance task, [PILOT-003](agent-work/PILOT-003/task.json) the subsequent icing-method audit. [Role queue](agent-work/QUEUE.md) is not a run receipt.
+
+## Iteration 005: shared native terrain contract and mobile candidate
+
+See [PILOT-005 ADR](agent-work/PILOT-005/ADR.md), [evidence](agent-work/PILOT-005/EVIDENCE.md) and [next scientific task](agent-work/PILOT-006/task.json). Two external public-source research receipts are real; native coding agents and separate independent verifier remain blocked. No change to icing/CAT thresholds, ceiling sentinel tolerance, production or messenger commands.

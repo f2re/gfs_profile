@@ -40,6 +40,15 @@ def uncovered_intervals(rows, requested_levels, top):
     return [(a, b) for a, b in gaps if b > a]
 
 
+def inward_label_alignment(height, top):
+    """Anchor label at the true level; extend text inward near plot limits."""
+    if height >= top - 250:
+        return "top"
+    if height <= 250:
+        return "bottom"
+    return "center"
+
+
 def render_mobile_profile(result, rows, zs, ps, path, *, requested_levels, top=4000.):
     import matplotlib
     matplotlib.use("Agg")
@@ -121,7 +130,7 @@ def render_mobile_profile(result, rows, zs, ps, path, *, requested_levels, top=4
                 continue
             dd=f"{round(row.wind_dir_deg)%360:03d}°" if np.isfinite(row.wind_dir_deg) else "—"
             ax.text(.5,height,f"{row.pressure_hpa:g} / {dd}",fontsize=8.2,color=METEO.axis_text,
-                    ha="center",va="center",clip_on=True)
+                    ha="center",va=inward_label_alignment(height, top),clip_on=True)
             last=height
 
         fig.text(.045,.085,"p — гПа; dd — направление, откуда дует.",fontsize=8.1,color=METEO.muted_text)
