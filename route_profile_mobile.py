@@ -1,0 +1,346 @@
+"""Native-height mobile route pages. No artificial continuous hazard contours."""
+from __future__ import annotations
+
+import json
+import math
+import tempfile
+import textwrap
+import zipfile
+from pathlib import Path
+
+import numpy as np
+
+from ceiling_status import surface_ceiling, route_ceiling_text
+from messenger.contracts import ProductAttachment
+from plot_style import apply_meteo_rcparams
+from route_low_domain import ROUTE_DOMAIN_TOP_GPM, route_native_heights
+from vertical_coordinates import native_level_row
+
+POINTS_PER_PAGE = 5
+MAX_INLINE_IMAGES = 4
+RENDER_VERSION = "route_native_mobile_v1"
+WIDTH = 5.6
+GREY = "#DCE3E8"
+INK = "#182838"
+ICE = ("#E6EDF1", "#B7DCF6", "#4395D5", "#185795")
+CAT = ("#E6EDF1", "#FBE3B5", "#E8A04C", "#AB4E13")
+RISK = ("#EDF1F4", "#F9E7B0", "#F7CCA3", "#F4BFC2")
+
+
+def page_groups(count, size=POINTS_PER_PAGE):
+    if count < 1 or size < 1:
+        raise ValueError("Empty route or page size")
+    return [tuple(range(start, min(start+size, count))) for start in range(0, count, size)]
+
+
+def has_native_terrain(data):
+    points = getattr(data, "waypoints", ())
+    return bool(points) and all(getattr(p, "terrain", None) is not None for p in points)
+
+
+def _tmp(suffix):
+    f = tempfile.NamedTemporaryFile(prefix="gfs_route_mobile_", suffix=suffix, delete=False)
+    path = Path(f.name)
+    f.close()
+    return path
+
+
+def _finite(v):
+    try:
+        return math.isfinite(float(v))
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
+def _fmt(v, fmt=".0f"):
+    return format(float(v), fmt) if _finite(v) else "—"
+
+
+def _short(s,n=24):
+    return textwrap.shorten(" ".join(str(s).split()),width=n,placeholder="…")
+
+
+def native_gaps(heights, top):
+    z = np.asarray(heights,dtype=float)
+    ii = np.flatnonzero(np.isfinite(z)&(z>=0)&(z<=top))
+    if not len(ii):
+        return [(0.,float(top))]
+    gaps = [(0.,float(z[ii[0]])),(float(z[ii[-1]]),float(top))]
+    for a,b in zip(ii[:-1],ii[1:]):
+        if b != a+1 or z[b]<=z[a]:
+            gaps.append((float(min(z[a],z[b])),float(max(z[a],z[b]))))
+    return [(a,b) for a,b in gaps if b>a]
+
+
+def select_label_indices(heights,candidates,*,top,axis_inches,font=12.5,priority=None):
+    """Every node remains visible; only colliding numbers are suppressed."""
+    z=np.asarray(heights,dtype=float)
+    p=np.zeros(len(z)) if priority is None else np.asarray(priority,dtype=float)
+    gap=top*(font+3.5)/max(1.,axis_inches*72)
+    center=lambda i:min(top-gap/2,max(gap/2,float(z[i])))
+    chosen=[]
+    for i in sorted(candidates,key=lambda i:(-float(p[i]),float(z[i]),int(i))):
+        if all(abs(center(i)-center(j))>=gap for j in chosen):
+            chosen.append(i)
+    return set(chosen)
+
+
+def _align(y,top):
+    return "bottom" if y<=120 else "top" if y>=top-120 else "center"
+
+
+def _wind_bg(v):
+    return "#F6B4B4" if v>=30 else "#F8D5A2" if v>=20 else "#C5E6F3" if v>=10 else "#E2EFF6"
+
+
+def _flow_arrow(dd):
+    if not _finite(dd):
+        return "?"
+    # dd is meteorological FROM; arrow points TO.
+    return ("↑","↗","→","↘","↓","↙","←","↖")[int(((float(dd)+180+22.5)%360)//45)]
+
+
+def _axis(ax,data,indices,h,top,title,*,bottom=True):
+    from matplotlib.patches import Rectangle
+    ax.set_xlim(-.5,len(indices)-.5);ax.set_ylim(0,top)
+    ax.set_facecolor("white")
+    major=1000 if top>2000 else 500
+    ticks=np.arange(0,top+1,major)
+    ax.set_yticks(ticks,[f"{v/1000:g}" for v in ticks],fontsize=11.5)
+    ax.set_yticks(np.arange(0,top+1,major/2),minor=True)
+    ax.set_ylabel("км над рельефом",fontsize=11,labelpad=3)
+    ax.set_xticks(range(len(indices)),[f"{data.waypoints[j].distance_km:.0f}" for j in indices],fontsize=11.5)
+    ax.tick_params(axis="x",length=0,pad=2,labelbottom=bottom)
+    ax.tick_params(axis="y",length=2,pad=2)
+    ax.set_title(title,loc="left",fontsize=15,weight="bold",color=INK,pad=7)
+    ax.grid(axis="y",which="major",color="#BBC9D4",lw=.7)
+    ax.grid(axis="y",which="minor",color="#E2E8ED",lw=.45)
+    ax.set_axisbelow(True)
+    for x,j in enumerate(indices):
+        for a,b in native_gaps(h[:,j],top):
+            ax.add_patch(Rectangle((x-.49,a),.98,b-a,fc=GREY,ec="none",zorder=0))
+        ax.axvline(x-.5,color="#D0DAE2",lw=.7,zorder=1)
+    for spine in ax.spines.values():
+        spine.set_color("#B8C8D4");spine.set_linewidth(.7)
+
+
+def _node_labels(ax,data,indices,h,top,kind,pro):
+    axis_inches=ax.get_position().height*ax.figure.get_figheight()
+    for x,j in enumerate(indices):
+        z=h[:,j];valid=np.isfinite(z)&(z>=0)&(z<=top)
+        if kind=="wind":
+            values=np.asarray(data.wind_speed_ms[:,j],float)
+            dirs=np.asarray(data.wind_dir_deg[:,j],float)
+            labels=[(f"{v:.0f}/{int(round(dd))%360:03d}" if pro and _finite(dd) else f"{v:.0f}{_flow_arrow(dd)}") if _finite(v) else "?" for v,dd in zip(values,dirs)]
+            colors=[_wind_bg(v) if _finite(v) else GREY for v in values]
+            priority=np.where(np.isfinite(values),values,-1)
+            font=11.9 if pro else 13
+        elif kind=="temp":
+            values=np.asarray(data.temperature_c[:,j],float)
+            profile=getattr(data.waypoints[j],"profile",None)
+            labels=[]
+            for k,v in enumerate(values):
+                row=native_level_row(profile,data.levels_hpa[k]) if profile is not None else None
+                td=row.get("dewpoint_c") if row is not None else None
+                labels.append(f"{v:.0f}/{_fmt(td)}" if _finite(v) else "?")
+            colors=[("#F7D9CB" if v>=0 else "#CBE3F8") if _finite(v) else GREY for v in values]
+            priority=np.where(np.isfinite(values),-abs(values),-1000)
+            font=11.9
+        else:
+            values=np.asarray(data.humidity_pct[:,j],float)
+            labels=[_fmt(v) if _finite(v) else "?" for v in values]
+            colors=[("#A7D2EF" if v>=90 else "#D0E5F4" if v>=80 else "#EDF2F6") if _finite(v) else GREY for v in values]
+            priority=np.where(np.isfinite(values),values,-1)
+            font=13.
+        candidates=np.flatnonzero(valid)
+        chosen=select_label_indices(z,candidates,top=top,axis_inches=axis_inches,font=font,priority=priority)
+        for i in candidates:
+            if not _finite(values[i]):
+                ax.scatter(x,z[i],s=14,marker="x",color="#778694",zorder=3)
+            else:
+                ax.scatter(x,z[i],s=24,marker="s",fc=colors[i],ec="#4E7187",lw=.65,zorder=3)
+            if i in chosen:
+                ax.text(x,z[i],labels[i],ha="center",va=_align(z[i],top),fontsize=font,
+                        color=INK,weight="medium",zorder=4,clip_on=True,
+                        bbox={"boxstyle":"round,pad=.13","fc":colors[i],"ec":"none","alpha":.98})
+
+
+def _diagnostic_nodes(ax,data,indices,h,top):
+    axis_inches=ax.get_position().height*ax.figure.get_figheight()
+    for x,j in enumerate(indices):
+        z=h[:,j];valid=np.isfinite(z)&(z>=0)&(z<=top)
+        profile=getattr(data.waypoints[j],"profile",None)
+        ax.axvline(x,color="#DCE4EA",lw=.7,zorder=1)
+        for field,lane,palette in (("icing_score",-.23,ICE),("turbulence_score",.23,CAT)):
+            scores=np.asarray(getattr(data,field)[:,j],float)
+            known=np.isfinite(scores)
+            if field=="icing_score":
+                known &= np.isfinite(data.temperature_c[:,j]) & np.isfinite(data.humidity_pct[:,j])
+            else:
+                known &= np.isfinite(data.u_wind_ms[:,j]) & np.isfinite(data.v_wind_ms[:,j])
+                if profile is not None and "vertical_shear_ms_per_km" in profile:
+                    for k,p in enumerate(data.levels_hpa):
+                        row=native_level_row(profile,p)
+                        if row is None or not _finite(row.get("vertical_shear_ms_per_km")):
+                            known[k]=False
+            selected=select_label_indices(z,np.flatnonzero(valid&(~known|(scores>0))),top=top,
+                        axis_inches=axis_inches,font=11.8,priority=np.where(known,scores,4))
+            for i in np.flatnonzero(valid):
+                if not known[i]:
+                    ax.scatter(x+lane,z[i],s=17,marker="x",color="#7B8993",zorder=3)
+                    if i in selected:
+                        ax.text(x+lane,z[i],"?",ha="center",va=_align(z[i],top),fontsize=11.8,color="#596B79",clip_on=True,zorder=4)
+                    continue
+                grade=max(0,min(3,int(scores[i])))
+                ax.scatter(x+lane,z[i],s=25 if grade else 9,marker="s" if field=="icing_score" else "o",
+                           fc=palette[grade],ec=palette[max(1,grade)],lw=.65,zorder=3)
+                if grade and i in selected:
+                    ax.text(x+lane,z[i],str(grade),ha="center",va=_align(z[i],top),fontsize=12,
+                            color="white" if grade==3 else INK,weight="bold",clip_on=True,zorder=4,
+                            bbox={"boxstyle":"round,pad=.11","fc":palette[grade],"ec":"none"})
+
+
+def _surface_table(ax,data,indices,h):
+    from matplotlib.patches import Rectangle
+    ax.set_axis_off();ax.set_xlim(-.5,len(indices)-.5);ax.set_ylim(0,6.1)
+    ax.set_title("Приземные поля и сводка",loc="left",fontsize=14.5,weight="bold",color=INK,pad=3)
+    for row,name in enumerate(("км","UTC¹","Явл.","VIS км","ВНГО м","R²")):
+        ax.text(-.58,5.55-row,name,ha="right",va="center",fontsize=10.8,color=INK,clip_on=False)
+    for x,j in enumerate(indices):
+        p=data.waypoints[j];s=p.surface;c=surface_ceiling(s)
+        ceiling="нет" if c.status=="absent" else "?" if c.agl_m is None else f"{c.agl_m:.0f}"
+        vis=getattr(s,"visibility_km",None)
+        vt=_fmt(vis,".2f" if _finite(vis) and float(vis)<1 else ".1f")
+        grade=max(0,min(3,int(p.risk_score)))
+        have=bool(np.any(np.isfinite(h[:,j])&(h[:,j]<=ROUTE_DOMAIN_TOP_GPM)))
+        vals=(f"{p.distance_km:.0f}",p.valid_time_utc.strftime("%d/%HZ"),str(getattr(s,"phenomena","—") or "—"),
+              vt,ceiling,f"R{grade}"+("" if have else "*"))
+        for row,label in enumerate(vals):
+            y=5.55-row
+            bg=RISK[grade] if row==5 else "#EAF0F4" if row%2==0 else "white"
+            ax.add_patch(Rectangle((x-.48,y-.46),.96,.92,fc=bg,ec="none"))
+            ax.text(x,y,label,ha="center",va="center",fontsize=11.5 if row!=1 else 10.8,
+                    weight="bold" if row in (0,5) else "normal",color=INK,clip_on=True)
+
+
+def _header(fig,data,top,page,page_count,kind):
+    fig.text(.045,.976,"МАРШРУТ · "+("ПРО" if data.mode=="pro" else "ПРОСТОЙ"),fontsize=13,weight="bold",color="#39576B",va="top")
+    fig.text(.955,.976,f"{page}/{page_count}",fontsize=13,ha="right",va="top",color="#39576B",weight="bold")
+    fig.text(.045,.946,f"{_short(data.origin.label,21)} → {_short(data.destination.label,21)}",fontsize=19,weight="bold",color=INK,va="top")
+    fig.text(.045,.905,f"GFS 0.25° · {data.run.date} {data.run.cycle} UTC · вылет +{data.departure_lead} ч",fontsize=10.7,color=INK,va="top")
+    fig.text(.045,.879,f"{data.total_distance_km:.0f} км · {data.speed_kmh} км/ч · {len(data.waypoints)} точек · Zg − Zg поверхности",fontsize=10.5,color=INK,va="top")
+    title="Ветер и диагностика" if kind=="core" else "Термодинамика"
+    fig.text(.045,.849,f"{title} · 0–{top/1000:g} км над модельным рельефом",fontsize=12.5,weight="bold",color=INK,va="top")
+
+
+def render_route_page(data,indices,*,kind="core",top=ROUTE_DOMAIN_TOP_GPM,page=1,page_count=1):
+    if kind not in ("core","thermal") or not 0<top<=ROUTE_DOMAIN_TOP_GPM:
+        raise ValueError("Invalid route view")
+    if not has_native_terrain(data):
+        raise ValueError("Для высотного разреза требуется нативный рельеф GFS")
+    if not 1<=len(indices)<=POINTS_PER_PAGE:
+        raise ValueError("Invalid mobile route page width")
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    apply_meteo_rcparams(plt)
+    h=route_native_heights(data);core=kind=="core"
+    fig=plt.figure(figsize=(WIDTH,11.6 if core else 9.4),dpi=200,facecolor="#F4F7F9")
+    path=None
+    try:
+        gs=fig.add_gridspec(3 if core else 2,1,left=.174,right=.973,top=.805,bottom=.117 if core else .10,
+                            hspace=.30 if core else .23,height_ratios=[3.6,3.4,1.9] if core else [1,1])
+        ax=fig.add_subplot(gs[0]);bx=fig.add_subplot(gs[1]);pro=data.mode=="pro"
+        _header(fig,data,top,page,page_count,kind)
+        if core:
+            _axis(ax,data,indices,h,top,"Ветер, м/с"+(" / dd°" if pro else ""))
+            _node_labels(ax,data,indices,h,top,"wind",pro)
+            _axis(bx,data,indices,h,top,"Лёд / сдвиг–CAT · 0–3",bottom=False)
+            _diagnostic_nodes(bx,data,indices,h,top)
+            _surface_table(fig.add_subplot(gs[2]),data,indices,h)
+            fig.text(.045,.091,"V / dd: откуда. " if pro else "Стрелка: куда дует. ",fontsize=10.5,color=INK)
+            fig.text(.36,.091,"■ лёд; ● сдвиг–CAT.",fontsize=10.5,color=INK)
+            fig.text(.045,.068,"Серое — нет покрытия; · — балл 0; ? — неизвестно.",fontsize=10.5,color=INK)
+            fig.text(.045,.045,"¹ День/час UTC, срок GFS ≈ ETA.  ² R: 0–4 км + поверхность.",fontsize=10.1,color=INK)
+            fig.text(.045,.022,"GFS data · ICE/CAT — прокси; R* — нет вертикальных узлов.",fontsize=10.1,color=INK)
+        else:
+            _axis(ax,data,indices,h,top,"Температура / Td, °C")
+            _node_labels(ax,data,indices,h,top,"temp",True)
+            _axis(bx,data,indices,h,top,"Относительная влажность, %")
+            _node_labels(bx,data,indices,h,top,"rh",True)
+            fig.text(.045,.065,"Ось X: км от начала; высота — относительно модели.",fontsize=10.5,color=INK)
+            fig.text(.045,.039,"Нативные узлы без сглаживания; серое — нет покрытия.",fontsize=10.5,color=INK)
+            fig.text(.045,.013,"GFS data · RH не равна облачной доле.",fontsize=10.5,color=INK)
+        path=_tmp(".png");fig.savefig(path,dpi=200,facecolor=fig.get_facecolor())
+        return path
+    except Exception:
+        if path is not None:path.unlink(missing_ok=True)
+        raise
+    finally:
+        plt.close(fig)
+
+
+def render_route_overview(data,page_count):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    apply_meteo_rcparams(plt)
+    h=route_native_heights(data)
+    fig=plt.figure(figsize=(WIDTH,7.4),dpi=200,facecolor="#F4F7F9")
+    path=None
+    try:
+        fig.text(.055,.96,"Маршрут · обзор участков",fontsize=20,weight="bold",color=INK,va="top")
+        fig.text(.055,.91,f"{_short(data.origin.label,22)} → {_short(data.destination.label,22)}",fontsize=15,weight="bold",color=INK,va="top")
+        fig.text(.055,.865,f"GFS {data.run.date} {data.run.cycle} UTC · +{data.departure_lead} ч",fontsize=11.5,color=INK,va="top")
+        fig.text(.055,.83,f"{data.total_distance_km:.0f} км · {len(data.waypoints)} точек · 0–4 км над рельефом",fontsize=11.5,color=INK,va="top")
+        for i,group in enumerate(np.array_split(np.arange(len(data.waypoints)),min(5,len(data.waypoints)))):
+            a,b=data.waypoints[group[0]],data.waypoints[group[-1]]
+            grade=max(int(data.waypoints[j].risk_score) for j in group)
+            y=.77-i*.13;v=np.asarray(data.wind_speed_ms[:,group],float);z=h[:,group]
+            w=v[np.isfinite(z)&(z<=ROUTE_DOMAIN_TOP_GPM)&np.isfinite(v)]
+            vmax=_fmt(w.max()) if w.size else "?"
+            vv=[data.waypoints[j].surface.visibility_km for j in group if _finite(getattr(data.waypoints[j].surface,"visibility_km",None))]
+            vis=_fmt(min(vv),".2f") if vv else "?"
+            ceiling=route_ceiling_text(data.waypoints[j].surface for j in group)
+            fig.text(.06,y,f"{a.distance_km:.0f}–{b.distance_km:.0f} км · {len(group)} точек",fontsize=14,weight="bold",color=INK,va="top")
+            fig.text(.94,y,f"R{grade}",fontsize=14,weight="bold",color=INK,ha="right",va="top",
+                     bbox={"boxstyle":"round,pad=.25","fc":RISK[max(0,min(3,grade))],"ec":"none"})
+            fig.text(.06,y-.04,f"Vmax {vmax} м/с · VIS min {vis} км · ВНГО {ceiling}",fontsize=11.4,color=INK,va="top")
+        fig.text(.055,.082,f"Все {page_count} листов — в ZIP; CSV отдельно.",fontsize=12,weight="bold",color=INK)
+        fig.text(.055,.042,"Экстремумы по доступным данным; R — модельный сигнал.",fontsize=10.4,color=INK)
+        path=_tmp(".png");fig.savefig(path,dpi=200,facecolor=fig.get_facecolor());return path
+    except Exception:
+        if path is not None:path.unlink(missing_ok=True)
+        raise
+    finally:
+        plt.close(fig)
+
+
+def write_route_product_attachments(data):
+    """Bound the number of chat messages, preserve every detailed page."""
+    groups=page_groups(len(data.waypoints));kinds=("core","thermal") if data.mode=="pro" else ("core",)
+    page_count=len(groups)*len(kinds);pages=[];generated=[]
+    try:
+        for g,indices in enumerate(groups,1):
+            for kind in kinds:
+                page=len(pages)+1
+                path=render_route_page(data,indices,kind=kind,page=page,page_count=page_count)
+                generated.append(path)
+                label="ветер и диагностика" if kind=="core" else "T/Td и RH"
+                pages.append(ProductAttachment("image",path,f"route_{g:02d}_{kind}.png",
+                    f"Маршрут · {label} · лист {page}/{page_count} · 0–4 км над рельефом модели","image/png"))
+        if page_count<=MAX_INLINE_IMAGES:
+            return pages
+        cover=render_route_overview(data,page_count);generated.append(cover)
+        archive=_tmp(".zip");generated.append(archive)
+        with zipfile.ZipFile(archive,"w",compression=zipfile.ZIP_STORED) as z:
+            for a in pages:z.write(a.path,a.filename)
+            z.writestr("manifest.json",json.dumps({"render_version":RENDER_VERSION,"pages":page_count,
+                "points":len(data.waypoints),"groups":[list(g) for g in groups],"run":data.run.date+"/"+data.run.cycle,
+                "vertical_domain_gpm":[0,4000]},indent=2))
+        for a in pages:a.path.unlink(missing_ok=True)
+        return [ProductAttachment("image",cover,"route_overview.png","Обзор всего маршрута · 0–4 км","image/png"),
+                ProductAttachment("file",archive,"route_pages.zip",f"Все {page_count} листов, все {len(data.waypoints)} точек","application/zip")]
+    except Exception:
+        for path in generated:path.unlink(missing_ok=True)
+        raise
