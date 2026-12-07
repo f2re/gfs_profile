@@ -15,10 +15,11 @@ from messenger.contracts import ProductAttachment
 from plot_style import apply_meteo_rcparams
 from route_low_domain import ROUTE_DOMAIN_TOP_GPM, route_native_heights
 from vertical_coordinates import native_level_row
+from wind_visual import (wind_speed_color, add_wind_glyph, draw_wind_scale, GLYPH_H_PT, WIND_INK)
 
 POINTS_PER_PAGE = 5
 MAX_INLINE_IMAGES = 4
-RENDER_VERSION = "route_native_mobile_v1"
+RENDER_VERSION = "route_native_mobile_v2"
 WIDTH = 5.6
 GREY = "#DCE3E8"
 INK = "#182838"
@@ -90,7 +91,7 @@ def _align(y,top):
 
 
 def _wind_bg(v):
-    return "#F6B4B4" if v>=30 else "#F8D5A2" if v>=20 else "#C5E6F3" if v>=10 else "#E2EFF6"
+    return wind_speed_color(v)
 
 
 def _flow_arrow(dd):
@@ -125,7 +126,7 @@ def _axis(ax,data,indices,h,top,title,*,bottom=True,column_labels=None):
         spine.set_color("#B8C8D4");spine.set_linewidth(.7)
 
 
-def _continuous_column(ax,x,z,values,top,color,*,u=None,v=None):
+def _continuous_column(ax,x,z,values,top,color,*,u=None,v=None,alpha=.47):
     """Only draw inside a pair of adjacent valid native nodes.
 
     The horizontal axis stays discrete. Wind colour is interpolated from U/V,
@@ -150,7 +151,7 @@ def _continuous_column(ax,x,z,values,top,color,*,u=None,v=None):
             verts.append([(x-.47,lo),(x+.47,lo),(x+.47,hi),(x-.47,hi)])
             colors.append(color(value))
     if verts:
-        ax.add_collection(PolyCollection(verts,facecolors=colors,edgecolors="none",alpha=.47,zorder=1))
+        ax.add_collection(PolyCollection(verts,facecolors=colors,edgecolors="none",alpha=alpha,zorder=1))
 
 
 def _node_labels(ax,data,indices,h,top,kind,pro):
@@ -160,11 +161,23 @@ def _node_labels(ax,data,indices,h,top,kind,pro):
         if kind=="wind":
             values=np.asarray(data.wind_speed_ms[:,j],float)
             dirs=np.asarray(data.wind_dir_deg[:,j],float)
-            labels=[(f"{v:.0f}/{int(round(dd))%360:03d}" if pro and _finite(dd) else f"{v:.0f}{_flow_arrow(dd)}") if _finite(v) else "?" for v,dd in zip(values,dirs)]
-            colors=[_wind_bg(v) if _finite(v) else GREY for v in values]
             priority=np.where(np.isfinite(values),values,-1)
-            font=11.9 if pro else 13
-            _continuous_column(ax,x,z,values,top,_wind_bg,u=data.u_wind_ms[:,j],v=data.v_wind_ms[:,j])
+            _continuous_column(ax,x,z,values,top,_wind_bg,u=data.u_wind_ms[:,j],v=data.v_wind_ms[:,j],alpha=.90)
+            candidates=np.flatnonzero(valid)
+            chosen=select_label_indices(z,candidates,top=top,axis_inches=axis_inches,font=GLYPH_H_PT,
+                                        priority=priority)
+            # Native height ticks are retained even when the label would collide.
+            # Inward label offsets are connected to the true native coordinate.
+            gap=top*(GLYPH_H_PT+3.5)/max(1.,axis_inches*72)
+            for i in candidates:
+                ax.plot([x-.48,x-.415],[z[i],z[i]],color=WIND_INK if np.isfinite(values[i]) else "#8495A0",
+                        lw=1.0,zorder=3,solid_capstyle="butt")
+                if i in chosen:
+                    label_z=min(top-gap/2,max(gap/2,float(z[i])))
+                    if abs(label_z-z[i])>1e-6:
+                        ax.plot([x-.415,x-.415],[z[i],label_z],color="#657F90",lw=.7,zorder=3)
+                    add_wind_glyph(ax,x,z[i],values[i],dirs[i],pro=pro,label_z=label_z)
+            continue
         elif kind=="temp":
             values=np.asarray(data.temperature_c[:,j],float)
             profile=getattr(data.waypoints[j],"profile",None)
@@ -285,25 +298,26 @@ def render_route_page(data,indices,*,kind="core",top=ROUTE_DOMAIN_TOP_GPM,page=1
     import matplotlib.pyplot as plt
     apply_meteo_rcparams(plt)
     h=route_native_heights(data);core=kind=="core"
-    fig=plt.figure(figsize=(WIDTH,11.6 if core else 9.4),dpi=200,facecolor="#F4F7F9")
+    fig=plt.figure(figsize=(WIDTH,12.5 if core else 9.4),dpi=200,facecolor="#F4F7F9")
     path=None
     try:
         gs=fig.add_gridspec(3 if core else 2,1,left=.159,right=.973,top=.828,bottom=.117 if core else .10,
-                            hspace=.30 if core else .23,height_ratios=[3.6,3.4,1.9] if core else [1,1])
+                            hspace=.30 if core else .23,height_ratios=[4.4,3.4,1.9] if core else [1,1])
         ax=fig.add_subplot(gs[0]);bx=fig.add_subplot(gs[1]);pro=data.mode=="pro"
         _header(fig,data,top,page,page_count,kind)
         if core:
-            _axis(ax,data,indices,h,top,"Ветер, м/с"+(" / dd°" if pro else ""))
+            _axis(ax,data,indices,h,top,"Ветер, м/с")
             _node_labels(ax,data,indices,h,top,"wind",pro)
+            draw_wind_scale(ax)
             _axis(bx,data,indices,h,top,"Облака / лёд / сдвиг–CAT",bottom=False)
             _diagnostic_nodes(bx,data,indices,h,top)
             _surface_table(fig.add_subplot(gs[2]),data,indices,h)
-            fig.text(.045,.096,"V/dd: откуда." if pro else "Стрелка: куда дует.",fontsize=10.4,color=INK)
-            fig.text(.42,.096,"Цвет V — между соседними узлами.",fontsize=10.1,color=INK)
-            fig.text(.045,.076,"Слева направо: ◆ облака  ■ лёд  ● CAT (0–3).",fontsize=10.5,color=INK)
-            fig.text(.045,.056,"Серое — нет покрытия; · — 0; ? — н/д; узлы нативные.",fontsize=10.3,color=INK)
-            fig.text(.045,.036,"¹ День/час UTC, срок GFS ≈ ETA.  ² R: 0–4 км + поверхность.",fontsize=10,color=INK)
-            fig.text(.045,.016,"GFS data · ICE/CAT — прокси; R* — нет вертикальных узлов.",fontsize=10,color=INK)
+            fig.text(.045,.101,"Север ↑ · стрелка: горизонтальный перенос (куда).",fontsize=10.5,color=INK)
+            fig.text(.045,.082,"Цвет и число — м/с; длина стрелки постоянна."+(" dd° — откуда." if pro else ""),fontsize=10.0,color=INK)
+            fig.text(.045,.063,"○ — штиль; ?/× — н/д; серое — нет покрытия.",fontsize=10.2,color=INK)
+            fig.text(.045,.044,"◆ облачный прокси  ■ лёд  ● CAT (0–3); · — 0.",fontsize=10.3,color=INK)
+            fig.text(.045,.025,"¹ День/час UTC, срок GFS ≈ ETA.  ² R: 0–4 км + поверхность.",fontsize=10,color=INK)
+            fig.text(.045,.008,"GFS data · ICE/CAT — прокси; R* — нет вертикальных узлов.",fontsize=9.7,color=INK)
         else:
             _axis(ax,data,indices,h,top,"Температура / Td, °C")
             _node_labels(ax,data,indices,h,top,"temp",True)

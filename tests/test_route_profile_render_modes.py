@@ -20,7 +20,8 @@ class RouteProfileRenderModesTests(unittest.TestCase):
         self.assertIn("numeric_wind_from",features)
         self.assertIn("separate_thermodynamic_sheet",features)
         self.assertIn("no_horizontal_smoothing",features)
-        self.assertNotIn("wind_flow_arrows",features)
+        self.assertIn("wind_flow_arrows",features)
+        self.assertIn("screen_vector_arrows",features)
 
     def test_unknown_mode_is_rejected(self) -> None:
         with self.assertRaises(ValueError):

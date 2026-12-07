@@ -21,6 +21,7 @@ from plot_style import (
 )
 from time_guides_plot import draw_utc_day_guides
 from windgram_product import WindgramData, normalize_windgram_param, windgram_matrices
+from wind_visual import (add_direction_symbol, wind_speed_label, wind_palette, contrasting_ink, wind_flow_unit)
 
 PARAM_TITLES = {
     "wind": "скорость ветра V",
@@ -113,21 +114,13 @@ def _format_cell_value(value: float, param: str) -> str:
     return f"{value:.0f}"
 
 
-def _annotate_cell(ax, x: int, y: int, value: float, wind_dir: float, n_leads: int, param: str) -> None:
-    color = value_text_color(value, param=param)
-    label = _format_cell_value(value, param)
-    ax.text(x, y + 0.18, label, ha="center", va="center", fontsize=10 if n_leads <= 25 else 9, color=color, fontweight="bold")
-    if not math.isnan(wind_dir):
-        dx, dy = _flow_arrow_components(float(wind_dir))
-        length = 0.32 if n_leads <= 25 else 0.25
-        start = (x - dx * length / 2.0, y - 0.18 - dy * length / 2.0)
-        end = (x + dx * length / 2.0, y - 0.18 + dy * length / 2.0)
-        ax.annotate(
-            "",
-            xy=end,
-            xytext=start,
-            arrowprops={"arrowstyle": "-|>", "lw": 1.05, "color": color, "shrinkA": 0, "shrinkB": 0, "mutation_scale": 10},
-        )
+def _annotate_cell(ax, x: int, y: int, value: float, wind_dir: float, n_leads: int, param: str, *, wind_speed=None, background=None) -> None:
+    color = contrasting_ink(background) if background is not None else value_text_color(value, param=param)
+    label = wind_speed_label(value) if param=="wind" else _format_cell_value(value,param)
+    fontsize=12 if n_leads<=8 else 10 if n_leads<=25 else 9
+    ax.text(x,y+.22,label,ha="center",va="center",fontsize=fontsize,color=color,fontweight="bold")
+    speed=value if param=="wind" else wind_speed
+    add_direction_symbol(ax,x,y-.24,speed,wind_dir,size=18 if n_leads<=8 else 14 if n_leads<=25 else 12,color=color)
 
 
 def _param_matrix_and_style(data: WindgramData, param: str):
@@ -138,7 +131,7 @@ def _param_matrix_and_style(data: WindgramData, param: str):
     if param == "rh":
         cmap, norm = humidity_cmap_and_norm()
         return humidity, direction, cmap, norm
-    cmap, norm = wind_speed_cmap_and_norm()
+    cmap, norm = wind_palette()
     return speed, direction, cmap, norm
 
 
@@ -157,13 +150,14 @@ def write_windgram_png(data: WindgramData, param: str | None = None) -> Path:
     height_labels = _height_labels_by_level(data)
     value_plot = value_matrix[::-1, :]
     direction_plot = direction[::-1, :]
+    speed_plot = windgram_matrices(data)[0][::-1, :]
     n_levels, n_leads = value_plot.shape
     statuses = {(cell.pressure_hpa, cell.lead_hour): getattr(cell, "level_status", "unknown") for cell in data.cells}
     native_gfs = data.model_label.startswith("GFS")
 
     cell_width = 0.64 if n_leads <= 25 else 0.43
-    fig_width = max(12.0, n_leads * cell_width)
-    fig_height = max(7.4, n_levels * 0.55)
+    fig_width = max(7.8 if n_leads <= 8 else 12.0, n_leads * cell_width)
+    fig_height = max(8.5, n_levels * 0.63)
 
     tmp = tempfile.NamedTemporaryFile(prefix="gfs_windgram", suffix=_safe_suffix(data, selected_param), delete=False)
     out_path = Path(tmp.name)
@@ -209,12 +203,15 @@ def write_windgram_png(data: WindgramData, param: str | None = None) -> Path:
                         status = statuses.get((levels_top_down[y], data.leads[x]), "unknown")
                         ax.text(x, y, "×" if status == "below_ground" else "—", ha="center", va="center", fontsize=9, color=METEO.axis_text)
                     continue
-                _annotate_cell(ax, x, y, float(value), float(wind_dir), n_leads, selected_param)
+                _annotate_cell(ax,x,y,float(value),float(wind_dir),n_leads,selected_param,
+                               wind_speed=speed_plot[y,x],background=cmap(norm(value)))
 
         ax.set_xlim(-0.5, n_leads - 0.5)
         ax.set_ylim(n_levels - 0.5, -1.15)
         colorbar = fig.colorbar(image, ax=ax, pad=0.012, fraction=0.032)
         colorbar.set_label(PARAM_COLORBAR_LABELS[selected_param], color=METEO.axis_text)
+        if selected_param=="wind":
+            colorbar.set_ticks([0,5,10,15,20,30])
         colorbar.ax.tick_params(labelsize=9.5, colors=METEO.axis_text)
         colorbar.outline.set_edgecolor(METEO.spine)
         colorbar.outline.set_linewidth(0.8)
@@ -222,11 +219,11 @@ def write_windgram_png(data: WindgramData, param: str | None = None) -> Path:
         add_footer(
             fig,
             ("GFS data" if data.model_label.startswith("GFS") else f"{data.model_label} data")
-            + f" · {PARAM_FOOTERS[selected_param]} Zgср — средняя геопотенциальная высота MSL."
+            + f" · {PARAM_FOOTERS[selected_param]}\nСевер ↑, стрелки — горизонтальный перенос; ○ штиль, ?/× н/д. Zgср — средняя Zg MSL."
             + ("\n× — под модельным рельефом; — нет данных" if native_gfs else ""),
             y=0.012,
         )
-        fig.tight_layout(rect=(0, 0.075 if native_gfs else 0.052, 1, 1))
+        fig.tight_layout(rect=(0, 0.10 if native_gfs else 0.08, 1, 1))
         fig.savefig(out_path, dpi=180, bbox_inches="tight")
     except Exception:
         out_path.unlink(missing_ok=True)

@@ -22,10 +22,10 @@ from route_profile_visual_style import PALETTE
 
 _COMMON_FEATURES = frozenset({"native_height_domain_0_4000", "native_waypoint_columns", "portrait_pages",
                               "separate_ice_cat_lanes", "surface_table", "coverage_gaps",
-                              "no_horizontal_smoothing", "full_route_pages"})
+                              "no_horizontal_smoothing", "full_route_pages", "screen_vector_arrows", "wind_speed_scale"})
 ROUTE_RENDER_FEATURES = {
     "simple": _COMMON_FEATURES | {"wind_flow_arrows"},
-    "pro": _COMMON_FEATURES | {"numeric_wind_from", "separate_thermodynamic_sheet", "temperature_dewpoint_pairs", "rh_values", "focus_0_2000"},
+    "pro": _COMMON_FEATURES | {"wind_flow_arrows", "numeric_wind_from", "separate_thermodynamic_sheet", "temperature_dewpoint_pairs", "rh_values", "focus_0_2000"},
 }
 
 
