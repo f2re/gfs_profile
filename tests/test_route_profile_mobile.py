@@ -54,9 +54,10 @@ class NativeMobileRouteTests(unittest.TestCase):
                 self.assertEqual([a.kind for a in out],["image","file"])
                 with zipfile.ZipFile(out[1].path) as z:
                     m=json.loads(z.read("manifest.json"))
-                    self.assertEqual(m["pages"],8)
+                    self.assertEqual(m["pages"],12)
                     self.assertEqual([i for group in m["groups"] for i in group],list(range(17)))
-                    self.assertEqual(len([n for n in z.namelist() if n.endswith(".png")]),8)
+                    self.assertEqual(len([n for n in z.namelist() if n.endswith(".png")]),12)
+                    self.assertEqual(m["views"],["core","focus","thermal"])
             finally:
                 for a in out:a.path.unlink(missing_ok=True)
 

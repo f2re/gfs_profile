@@ -25,7 +25,7 @@ _COMMON_FEATURES = frozenset({"native_height_domain_0_4000", "native_waypoint_co
                               "no_horizontal_smoothing", "full_route_pages"})
 ROUTE_RENDER_FEATURES = {
     "simple": _COMMON_FEATURES | {"wind_flow_arrows"},
-    "pro": _COMMON_FEATURES | {"numeric_wind_from", "separate_thermodynamic_sheet", "temperature_dewpoint_pairs", "rh_values"},
+    "pro": _COMMON_FEATURES | {"numeric_wind_from", "separate_thermodynamic_sheet", "temperature_dewpoint_pairs", "rh_values", "focus_0_2000"},
 }
 
 
@@ -85,9 +85,9 @@ def write_route_profile_png(data: RouteProfileData) -> Path:
     """Single-image compatibility API; full native delivery uses attachments."""
     if has_native_terrain(data):
         groups = page_groups(len(data.waypoints))
-        count = len(groups) * (2 if data.mode == "pro" else 1)
-        if count > 1:
-            return render_route_overview(data, count)
+        count = len(groups) * (3 if data.mode == "pro" else 1)
+        if len(groups) > 1:
+            return render_route_overview(data, count, archive_present=False)
         return render_route_page(data, groups[0], page=1, page_count=1)
     # Legacy fixtures without model terrain retain the pressure-coordinate view.
     if data.mode == "pro":

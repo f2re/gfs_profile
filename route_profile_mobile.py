@@ -30,7 +30,7 @@ RISK = ("#EDF1F4", "#F9E7B0", "#F7CCA3", "#F4BFC2")
 def page_groups(count, size=POINTS_PER_PAGE):
     if count < 1 or size < 1:
         raise ValueError("Empty route or page size")
-    return [tuple(range(start, min(start+size, count))) for start in range(0, count, size)]
+    return [tuple(int(i) for i in group) for group in np.array_split(np.arange(count), math.ceil(count/size))]
 
 
 def has_native_terrain(data):
@@ -100,7 +100,7 @@ def _flow_arrow(dd):
     return ("↑","↗","→","↘","↓","↙","←","↖")[int(((float(dd)+180+22.5)%360)//45)]
 
 
-def _axis(ax,data,indices,h,top,title,*,bottom=True):
+def _axis(ax,data,indices,h,top,title,*,bottom=True,column_labels=None):
     from matplotlib.patches import Rectangle
     ax.set_xlim(-.5,len(indices)-.5);ax.set_ylim(0,top)
     ax.set_facecolor("white")
@@ -108,8 +108,9 @@ def _axis(ax,data,indices,h,top,title,*,bottom=True):
     ticks=np.arange(0,top+1,major)
     ax.set_yticks(ticks,[f"{v/1000:g}" for v in ticks],fontsize=11.5)
     ax.set_yticks(np.arange(0,top+1,major/2),minor=True)
-    ax.set_ylabel("км над рельефом",fontsize=11,labelpad=3)
-    ax.set_xticks(range(len(indices)),[f"{data.waypoints[j].distance_km:.0f}" for j in indices],fontsize=11.5)
+    ax.set_ylabel("ΔZg, км",fontsize=12,labelpad=3)
+    labels=column_labels if column_labels is not None else [f"{data.waypoints[j].distance_km:.0f}" for j in indices]
+    ax.set_xticks(range(len(indices)),labels,fontsize=11.5)
     ax.tick_params(axis="x",length=0,pad=2,labelbottom=bottom)
     ax.tick_params(axis="y",length=2,pad=2)
     ax.set_title(title,loc="left",fontsize=15,weight="bold",color=INK,pad=7)
@@ -205,7 +206,9 @@ def _diagnostic_nodes(ax,data,indices,h,top):
             ax.axvline(x+boundary,color="#DCE4EA",lw=.6,zorder=1)
         # Cloud proxy is a separate lane, not the RH field or cloud fraction.
         for i in np.flatnonzero(valid):
-            if bool(data.cloud_mask[i,j]):
+            if not np.isfinite([data.temperature_c[i,j],data.humidity_pct[i,j]]).all():
+                ax.scatter(x-.32,z[i],s=15,marker="x",color="#7B8993",zorder=3)
+            elif bool(data.cloud_mask[i,j]):
                 ax.scatter(x-.32,z[i],s=19,marker="D",color="#647D90",zorder=3)
             else:
                 ax.scatter(x-.32,z[i],s=7,marker=".",color="#B8C7D1",zorder=3)
@@ -266,10 +269,8 @@ def _header(fig,data,top,page,page_count,kind):
     fig.text(.955,.976,f"{page}/{page_count}",fontsize=13,ha="right",va="top",color="#39576B",weight="bold")
     route_title=f"{_short(data.origin.label,21)} → {_short(data.destination.label,21)}"
     fig.text(.045,.946,route_title,fontsize=min(19,720/max(1,len(route_title))),weight="bold",color=INK,va="top")
-    fig.text(.045,.905,f"GFS 0.25° · {data.run.date} {data.run.cycle} UTC · вылет +{data.departure_lead} ч",fontsize=10.7,color=INK,va="top")
-    fig.text(.045,.879,f"{data.total_distance_km:.0f} км · {data.speed_kmh} км/ч · {len(data.waypoints)} точек · Zg − Zg поверхности",fontsize=10.5,color=INK,va="top")
-    title="Ветер и диагностика" if kind=="core" else "Термодинамика"
-    fig.text(.045,.849,f"{title} · 0–{top/1000:g} км над модельным рельефом",fontsize=12.5,weight="bold",color=INK,va="top")
+    fig.text(.045,.905,f"GFS {data.run.date} {data.run.cycle}Z · +{data.departure_lead} ч · {data.total_distance_km:.0f} км",fontsize=11.5,color=INK,va="top")
+    fig.text(.045,.878,f"0–{top/1000:g} км над рельефом модели (ΔZg) · {len(data.waypoints)} точек",fontsize=12,weight="bold",color=INK,va="top")
 
 
 def render_route_page(data,indices,*,kind="core",top=ROUTE_DOMAIN_TOP_GPM,page=1,page_count=1):
@@ -287,7 +288,7 @@ def render_route_page(data,indices,*,kind="core",top=ROUTE_DOMAIN_TOP_GPM,page=1
     fig=plt.figure(figsize=(WIDTH,11.6 if core else 9.4),dpi=200,facecolor="#F4F7F9")
     path=None
     try:
-        gs=fig.add_gridspec(3 if core else 2,1,left=.174,right=.973,top=.805,bottom=.117 if core else .10,
+        gs=fig.add_gridspec(3 if core else 2,1,left=.159,right=.973,top=.828,bottom=.117 if core else .10,
                             hspace=.30 if core else .23,height_ratios=[3.6,3.4,1.9] if core else [1,1])
         ax=fig.add_subplot(gs[0]);bx=fig.add_subplot(gs[1]);pro=data.mode=="pro"
         _header(fig,data,top,page,page_count,kind)
@@ -299,8 +300,8 @@ def render_route_page(data,indices,*,kind="core",top=ROUTE_DOMAIN_TOP_GPM,page=1
             _surface_table(fig.add_subplot(gs[2]),data,indices,h)
             fig.text(.045,.096,"V/dd: откуда." if pro else "Стрелка: куда дует.",fontsize=10.4,color=INK)
             fig.text(.42,.096,"Цвет V — между соседними узлами.",fontsize=10.1,color=INK)
-            fig.text(.045,.076,"◆ облачный прокси  ■ лёд  ● CAT (0–3); · — 0; ? — н/д.",fontsize=10.3,color=INK)
-            fig.text(.045,.056,"Серое — нет покрытия. Числа — нативные узлы.",fontsize=10.3,color=INK)
+            fig.text(.045,.076,"Слева направо: ◆ облака  ■ лёд  ● CAT (0–3).",fontsize=10.5,color=INK)
+            fig.text(.045,.056,"Серое — нет покрытия; · — 0; ? — н/д; узлы нативные.",fontsize=10.3,color=INK)
             fig.text(.045,.036,"¹ День/час UTC, срок GFS ≈ ETA.  ² R: 0–4 км + поверхность.",fontsize=10,color=INK)
             fig.text(.045,.016,"GFS data · ICE/CAT — прокси; R* — нет вертикальных узлов.",fontsize=10,color=INK)
         else:
@@ -320,7 +321,7 @@ def render_route_page(data,indices,*,kind="core",top=ROUTE_DOMAIN_TOP_GPM,page=1
         plt.close(fig)
 
 
-def render_route_overview(data,page_count):
+def render_route_overview(data,page_count,*,archive_present=True):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -346,7 +347,8 @@ def render_route_overview(data,page_count):
             fig.text(.94,y,f"R{grade}",fontsize=14,weight="bold",color=INK,ha="right",va="top",
                      bbox={"boxstyle":"round,pad=.25","fc":RISK[max(0,min(3,grade))],"ec":"none"})
             fig.text(.06,y-.04,f"Vmax {vmax} м/с · VIS min {vis} км · ВНГО {ceiling}",fontsize=11.4,color=INK,va="top")
-        fig.text(.055,.082,f"Все {page_count} листов — в ZIP; CSV отдельно.",fontsize=12,weight="bold",color=INK)
+        note=f"Все {page_count} листов — в ZIP; CSV отдельно." if archive_present else "Сводка; подробные листы — через /route."
+        fig.text(.055,.082,note,fontsize=12,weight="bold",color=INK)
         fig.text(.055,.042,"Экстремумы по доступным данным; R — модельный сигнал.",fontsize=10.4,color=INK)
         path=_tmp(".png");fig.savefig(path,dpi=200,facecolor=fig.get_facecolor());return path
     except Exception:
@@ -358,17 +360,19 @@ def render_route_overview(data,page_count):
 
 def write_route_product_attachments(data):
     """Bound the number of chat messages, preserve every detailed page."""
-    groups=page_groups(len(data.waypoints));kinds=("core","thermal") if data.mode=="pro" else ("core",)
+    groups=page_groups(len(data.waypoints));kinds=("core","focus","thermal") if data.mode=="pro" else ("core",)
     page_count=len(groups)*len(kinds);pages=[];generated=[]
     try:
         for g,indices in enumerate(groups,1):
             for kind in kinds:
                 page=len(pages)+1
-                path=render_route_page(data,indices,kind=kind,page=page,page_count=page_count)
+                focus=kind=="focus"
+                top=2000 if focus else ROUTE_DOMAIN_TOP_GPM
+                path=render_route_page(data,indices,kind="core" if focus else kind,top=top,page=page,page_count=page_count)
                 generated.append(path)
-                label="ветер и диагностика" if kind=="core" else "T/Td и RH"
+                label="нижний слой" if focus else "ветер и диагностика" if kind=="core" else "T/Td и RH"
                 pages.append(ProductAttachment("image",path,f"route_{g:02d}_{kind}.png",
-                    f"Маршрут · {label} · лист {page}/{page_count} · 0–4 км над рельефом модели","image/png"))
+                    f"Маршрут · {label} · лист {page}/{page_count} · 0–{top/1000:g} км над рельефом модели","image/png"))
         if page_count<=MAX_INLINE_IMAGES:
             return pages
         cover=render_route_overview(data,page_count);generated.append(cover)
@@ -377,7 +381,7 @@ def write_route_product_attachments(data):
             for a in pages:z.write(a.path,a.filename)
             z.writestr("manifest.json",json.dumps({"render_version":RENDER_VERSION,"pages":page_count,
                 "points":len(data.waypoints),"groups":[list(g) for g in groups],"run":data.run.date+"/"+data.run.cycle,
-                "vertical_domain_gpm":[0,4000]},indent=2))
+                "vertical_domain_gpm":[0,4000],"views":list(kinds),"focus_domain_gpm":[0,2000] if data.mode=="pro" else None},indent=2))
         for a in pages:a.path.unlink(missing_ok=True)
         return [ProductAttachment("image",cover,"route_overview.png","Обзор всего маршрута · 0–4 км","image/png"),
                 ProductAttachment("file",archive,"route_pages.zip",f"Все {page_count} листов, все {len(data.waypoints)} точек","application/zip")]
