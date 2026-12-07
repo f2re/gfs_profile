@@ -197,6 +197,8 @@ GFS/ECMWF/ICON/GEM и ансамбли, PNG/DOCX/PDF. Неизвестный ups
 
 ### `/route`
 
+В ветке `feat/agent-product-rework` подготовлен кандидат общего `/route`/`/cloudgram`: ВНГО остаётся AGL, `нет` — потолка нет, `?`/`—` — неизвестно, `*` — неполное покрытие. В маршрутном CSV добавлен завершающий `ceiling_status` (`present`, `absent`, `unknown`), прежний `ceiling_m` сохранён. Расчёт и рендер выбираются общим сервисом независимо от порядка импортов. Статус — кандидат, до прохождения независимой приёмки и CI не релиз. См. [контракт маршрута](docs/ROUTE_RISK_CONTRACT.md) и [отчёт](docs/agent-work/PILOT-001/REPORT.md).
+
 Одинаковый common PNG+CSV, run выбирается по max ETA lead.
 
 ## 5. Settings / recipes
