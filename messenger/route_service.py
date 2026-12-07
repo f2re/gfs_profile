@@ -10,14 +10,28 @@ from route_profile import ROUTE_DEFAULT_SPEED_KMH, ROUTE_MAX_SPEED_KMH, ROUTE_MI
 from route_profile_contract import (
     ROUTE_SPATIAL_STEP_KM,
     ROUTE_SPATIAL_STEPS_KM,
-    build_route_profile_data,
     route_summary,
     route_waypoint_specs,
     validate_spatial_step,
 )
-from route_profile_plot import write_route_profile_png
 
 from .contracts import CommonProductResult, ProductAttachment, ProgressEvent
+
+def build_route_profile_data(*args, **kwargs):
+    """Resolve the diagnostic builder after policy installation, on every transport."""
+    import route_profile_contract
+    import route_profile_vertical_policy
+
+    route_profile_vertical_policy.install()
+    return route_profile_contract.build_route_profile_data(*args, **kwargs)
+
+
+def write_route_profile_png(data):
+    """Do not capture the legacy renderer before the common renderer is installed."""
+    from route_profile_rendering import write_route_profile_png as render
+
+    return render(data)
+
 
 RUN_RE = re.compile(r"\brun=(?P<date>\d{8})[/-]?(?P<cycle>00|06|12|18)\b", re.IGNORECASE)
 SPEED_RE = re.compile(r"\b(?:speed|v|скорость)=(?P<value>\d{2,4})\b", re.IGNORECASE)

@@ -8,6 +8,7 @@ icing categories and not EDR/GTG turbulence. ``install()`` is explicit because
 """
 
 from dataclasses import replace
+from threading import RLock
 from typing import Any
 
 import numpy as np
@@ -16,6 +17,7 @@ from diagnostic_profile import add_profile_diagnostics, build_diagnostic_profile
 
 
 _INSTALLED = False
+_INSTALL_LOCK = RLock()
 
 
 def _has_run(values: np.ndarray, threshold: int, minimum_length: int) -> bool:
@@ -201,6 +203,12 @@ def _surface_flags(data: Any, indices: tuple[int, ...]) -> dict[str, np.ndarray]
 
 
 def install() -> None:
+    """Initialize the process-wide policy once, including standalone services."""
+    with _INSTALL_LOCK:
+        _install()
+
+
+def _install() -> None:
     global _INSTALLED
     if _INSTALLED:
         return
