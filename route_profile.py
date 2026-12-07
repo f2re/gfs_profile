@@ -387,7 +387,7 @@ def route_summary(data: RouteProfileData) -> str:
     worst_points = [point for point in data.waypoints if point.risk_score == data.max_risk]
     worst = worst_points[0] if worst_points else data.waypoints[0]
     reasons = ", ".join(worst.risk_reasons[:4])
-    unknown_ceiling = sum(surface_ceiling(point.surface).status == "unknown" for point in data.waypoints)
+    unknown_ceiling = sum(surface_ceiling(getattr(point, "surface", None)).status == "unknown" for point in data.waypoints)
     coverage_note = f"ВНГО: нет данных в {unknown_ceiling}/{len(data.waypoints)} точках\n" if unknown_ceiling else ""
     return (
         f"✈️ GFS 0.25 · маршрутный профиль · {'Профи' if data.mode == 'pro' else 'Простой'}\n"

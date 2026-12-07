@@ -49,6 +49,7 @@ class TelegramResultCopyTests(unittest.TestCase):
         self.assertIn("GFS data", text)
         self.assertIn("обледенение", text)
         self.assertIn("пространственный шаг", text)
+        self.assertIn("ВНГО: нет данных в 1/1 точках", text)
         self.assertNotIn("не радиозонд", text)
 
 
