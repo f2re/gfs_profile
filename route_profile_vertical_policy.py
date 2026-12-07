@@ -14,6 +14,7 @@ from typing import Any
 import numpy as np
 
 from diagnostic_profile import add_profile_diagnostics, build_diagnostic_profile
+from vertical_coordinates import native_level_row
 
 
 _INSTALLED = False
@@ -155,11 +156,7 @@ def point_risk_reasons(data: Any, point_index: int) -> tuple[str, ...]:
 
 
 def _nearest_row(profile, level_hpa: int):
-    if profile.empty:
-        return None
-    index = (profile["pressure_hpa"] - float(level_hpa)).abs().idxmin()
-    row = profile.loc[index]
-    return row if abs(float(row["pressure_hpa"]) - float(level_hpa)) <= 30.0 else None
+    return native_level_row(profile, level_hpa)
 
 
 def _diagnostic_arrays(data, levels_hpa: tuple[int, ...]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:

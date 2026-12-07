@@ -14,6 +14,7 @@ import pandas as pd
 
 from aviation_style import risk_label
 from ceiling_status import surface_ceiling
+from vertical_coordinates import TerrainAudit, native_level_row, level_status
 from cloudgram_product import CloudgramCell, _read_cloudgram_cell
 from geocode import GeoPoint
 from gfs_core import GfsProfileError, GfsRun, ProgressCallback, build_profile, canonical_leads
@@ -42,6 +43,7 @@ class RouteWaypoint:
     surface: CloudgramCell
     risk_score: int
     risk_reasons: tuple[str, ...]
+    terrain: TerrainAudit | None = None
 
 
 @dataclass(frozen=True)
@@ -159,16 +161,7 @@ def route_waypoint_specs(
 
 
 def _row_for_level(profile: pd.DataFrame, level: int) -> pd.Series | None:
-    if profile.empty:
-        return None
-    selected = profile[profile["pressure_hpa"] >= ROUTE_TOP_HPA].copy()
-    if selected.empty:
-        return None
-    index = (selected["pressure_hpa"] - float(level)).abs().idxmin()
-    row = selected.loc[index]
-    if abs(float(row["pressure_hpa"]) - level) > 30:
-        return None
-    return row
+    return native_level_row(profile, level)
 
 
 def _icing_severity(temperature_c: float, rh_pct: float) -> int:
@@ -352,6 +345,7 @@ def build_route_profile_data(
                 surface=surface,
                 risk_score=point_score,
                 risk_reasons=reasons,
+                terrain=getattr(profile_result, "terrain", None),
             )
         )
 
@@ -409,10 +403,15 @@ def route_csv_text(data: RouteProfileData) -> str:
         "pressure_hpa", "height_m", "temperature_c", "rh_pct", "wind_speed_ms", "wind_dir_deg",
         "icing_score", "turbulence_score", "surface_phenomena", "visibility_km", "ceiling_m", "cape_jkg",
         "cb_score", "route_risk_score", "route_risk_label", "risk_reasons", "ceiling_status",
+        "level_status", "height_above_model_surface_gpm",
     ])
     for point in data.waypoints:
         ceiling = surface_ceiling(point.surface)
+        terrain = getattr(point, "terrain", None)
         for level_index, level in enumerate(data.levels_hpa):
+            height = data.height_m[level_index, point.index]
+            status = level_status(terrain, level, height if np.isfinite(height) else None)
+            height_agl = height - terrain.surface.zg_gpm if terrain is not None and status == "present" else np.nan
             writer.writerow([
                 point.index,
                 f"{point.distance_km:.1f}",
@@ -429,8 +428,8 @@ def route_csv_text(data: RouteProfileData) -> str:
                 _csv_value(data.humidity_pct[level_index, point.index], 0),
                 _csv_value(data.wind_speed_ms[level_index, point.index], 1),
                 _csv_value(data.wind_dir_deg[level_index, point.index], 0),
-                int(data.icing_score[level_index, point.index]),
-                int(data.turbulence_score[level_index, point.index]),
+                int(data.icing_score[level_index, point.index]) if status == "present" else "",
+                int(data.turbulence_score[level_index, point.index]) if status == "present" else "",
                 point.surface.phenomena,
                 "" if point.surface.visibility_km is None else f"{point.surface.visibility_km:.1f}",
                 "" if ceiling.agl_m is None else f"{ceiling.agl_m:.0f}",
@@ -440,6 +439,8 @@ def route_csv_text(data: RouteProfileData) -> str:
                 risk_label(point.risk_score, short=True),
                 "; ".join(point.risk_reasons),
                 ceiling.status,
+                status,
+                _csv_value(height_agl, 1),
             ])
     return output.getvalue()
 

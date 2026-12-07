@@ -21,6 +21,8 @@ import pandas as pd
 import requests
 from requests import RequestException
 
+from vertical_coordinates import TerrainAudit, read_model_surface, screen_native_levels
+
 NOMADS_BASE = os.getenv("NOMADS_BASE", "https://nomads.ncep.noaa.gov")
 REQUEST_TIMEOUT = int(os.getenv("GFS_REQUEST_TIMEOUT", os.getenv("REQUEST_TIMEOUT", "35")))
 CACHE_TTL_SECONDS = int(os.getenv("GFS_CACHE_TTL_SECONDS", str(24 * 3600)))
@@ -92,6 +94,7 @@ class ProfileResult:
     model_label: str = "GFS 0.25"
     source_label: str = "NOMADS GRIB Filter"
     diagnostics_note: str = ""
+    terrain: TerrainAudit | None = None
 
     @property
     def valid_time_utc(self) -> datetime:
@@ -114,6 +117,7 @@ class ProfileResult:
                 "data_kind": "model",
                 "grid_point": {"lat": self.grid_lat, "lon": self.grid_lon},
                 "diagnostics_note": self.diagnostics_note,
+                **({"terrain": self.terrain.metadata()} if self.terrain is not None else {}),
                 "rows": int(len(df)),
                 "cache_file": self.grib_path.name,
                 "freezing_level": freezing_level_diagnostic(df),
@@ -210,7 +214,7 @@ def source_idx_url(date: str, cycle: str, lead_hour: int = 0) -> str:
 
 
 def cache_key(date: str, cycle: str, lead_hour: int, lat: float, lon: float, levels_hpa: tuple[int, ...] | None = None) -> str:
-    return f"{date}_{cycle}_f{lead_hour:03d}_{lat:.3f}_{lon:.3f}_{levels_cache_suffix(levels_hpa)}".replace("-", "m")
+    return f"{date}_{cycle}_f{lead_hour:03d}_{lat:.3f}_{lon:.3f}_{levels_cache_suffix(levels_hpa)}_terrain_v1".replace("-", "m")
 
 
 def grib_filter_url(
@@ -231,6 +235,8 @@ def grib_filter_url(
         "var_UGRD": "on",
         "var_VGRD": "on",
         "var_HGT": "on",
+        "var_PRES": "on",
+        "lev_surface": "on",
         "subregion": "",
         "leftlon": f"{lon_360:.3f}",
         "rightlon": f"{lon_360 + 0.001:.3f}",
@@ -543,6 +549,26 @@ def extract_profile_from_grib_file(grib_path: Path, progress_callback: ProgressC
         return out
 
 
+def extract_terrain_screened_profile(grib_path: Path, progress_callback: ProgressCallback | None = None):
+    """Decode native profiles and their surface reference from the same GRIB."""
+    from gfs_subset import open_grib_datasets
+
+    frame = extract_profile_from_grib_file(grib_path, progress_callback=progress_callback)
+    with tempfile.TemporaryDirectory() as tmp:
+        datasets = open_grib_datasets(grib_path, Path(tmp))
+        try:
+            surface = read_model_surface(datasets)
+        except ValueError as exc:
+            raise GfsProfileError(f"Нет пригодных HGT/PRES поверхности GFS: {exc}") from exc
+        finally:
+            for dataset in datasets:
+                dataset.close()
+    filtered, audit = screen_native_levels(frame, surface)
+    if filtered.empty:
+        raise GfsProfileError("Нет пригодных изобарических уровней над модельным рельефом")
+    return filtered, audit
+
+
 def add_derived_parameters(df: pd.DataFrame) -> pd.DataFrame:
     out = df.copy()
     out["temperature_c"] = out["temperature_k"] - 273.15
@@ -610,7 +636,7 @@ def build_profile(
     _emit(progress_callback, stage="grid", message="Точка привязана к узлу GFS", grid_lat=grid_lat, grid_lon=grid_lon)
     grib_path = download_profile_grib_to_disk(run.date, run.cycle, lead_hour, grid_lat, grid_lon, progress_callback=progress_callback)
     try:
-        df = extract_profile_from_grib_file(grib_path, progress_callback=progress_callback)
+        df, terrain = extract_terrain_screened_profile(grib_path, progress_callback=progress_callback)
     except GfsProfileError as exc:
         if "Ошибка чтения GRIB2" in str(exc):
             invalidate_grib_cache_file(grib_path)
@@ -625,6 +651,7 @@ def build_profile(
         grid_lon=grid_lon,
         grib_path=grib_path,
         dataframe=df,
+        terrain=terrain,
     )
 
 

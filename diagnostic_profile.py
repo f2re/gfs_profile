@@ -9,6 +9,7 @@ import pandas as pd
 
 from gfs_core import (
     DEFAULT_PROFILE_LEVELS_HPA,
+    GfsProfileError,
     GfsRun,
     ProfileResult,
     ProgressCallback,
@@ -16,6 +17,7 @@ from gfs_core import (
     extract_profile_from_grib_file,
 )
 from gfs_subset import download_gfs_subset_to_disk, open_grib_datasets, scalar_from_datasets
+from vertical_coordinates import HEIGHT_COLUMN, read_model_surface, screen_native_levels
 
 
 RD = 287.05
@@ -241,21 +243,14 @@ def _microphysics_for_levels(datasets: list[object], levels_hpa: tuple[int, ...]
     return pd.DataFrame(rows)
 
 
-def _surface_row(datasets: list[object]) -> dict[str, float | str] | None:
-    pressure_pa = scalar_from_datasets(
-        datasets,
-        ("sp", "pres"),
-        type_of_level=("surface",),
-        step_types=("instant",),
-    )
-    # ecCodes/cfgrib commonly exposes HGT:surface as ``orog`` even though the
-    # source GRIB inventory names the parameter HGT. Keep WMO/NCEP aliases.
-    height_gpm = scalar_from_datasets(
-        datasets,
-        ("orog", "gh", "hgt", "z"),
-        type_of_level=("surface",),
-        step_types=("instant",),
-    )
+def _surface_row(datasets: list[object], reference=None) -> dict[str, float | str] | None:
+    # Terrain is independent of parcel availability and is mandatory.
+    try:
+        reference = reference or read_model_surface(datasets)
+    except ValueError:
+        return None
+    pressure_pa = reference.pressure_hpa * 100.0
+    height_gpm = reference.zg_gpm
     temperature_k = scalar_from_datasets(
         datasets,
         ("t2m", "2t", "t", "tmp"),
@@ -291,13 +286,15 @@ def _surface_row(datasets: list[object]) -> dict[str, float | str] | None:
         level=10.0,
         step_types=("instant",),
     )
-    if pressure_pa is None or height_gpm is None or temperature_k is None:
+    if temperature_k is None or u is None or v is None or not np.isfinite([temperature_k, u, v]).all():
+        # A missing 10 m component is not a calm wind. Use the documented
+        # lowest-isobaric parcel fallback instead of inventing a surface row.
         return None
     temperature_c = float(temperature_k) - 273.15
-    if dewpoint_k is not None:
+    if dewpoint_k is not None and np.isfinite(dewpoint_k):
         dewpoint_c = float(dewpoint_k) - 273.15
         rh_value = relative_humidity_from_t_td(temperature_c, dewpoint_c)
-    elif rh is not None:
+    elif rh is not None and np.isfinite(rh):
         rh_value = float(np.clip(rh, 1.0, 100.0))
         alpha = math.log(rh_value / 100.0) + 17.625 * temperature_c / (243.04 + temperature_c)
         dewpoint_c = 243.04 * alpha / (17.625 - alpha)
@@ -307,8 +304,9 @@ def _surface_row(datasets: list[object]) -> dict[str, float | str] | None:
         "pressure_hpa": float(pressure_pa) / 100.0,
         "temperature_k": float(temperature_k),
         "relative_humidity_pct": rh_value,
-        "u_wind_ms": float(u or 0.0),
-        "v_wind_ms": float(v or 0.0),
+        "u_wind_ms": float(u),
+        "v_wind_ms": float(v),
+        HEIGHT_COLUMN: 0.0,
         "geopotential_height_m": float(height_gpm),
         "level_source": "GFS surface/2 m/10 m",
         "dewpoint_c": dewpoint_c,
@@ -328,9 +326,9 @@ def build_diagnostic_profile(
     """Build one GFS point subset with thermodynamics and hydrometeors."""
 
     selected_levels = tuple(levels_hpa or DEFAULT_PROFILE_LEVELS_HPA)
-    level_tokens = list(pressure_level_tokens(selected_levels))
+    level_tokens = [*pressure_level_tokens(selected_levels), "lev_surface"]
     if include_surface_row:
-        level_tokens.extend(("lev_surface", "lev_2_m_above_ground", "lev_10_m_above_ground"))
+        level_tokens.extend(("lev_2_m_above_ground", "lev_10_m_above_ground"))
 
     path, grid_lat, grid_lon = download_gfs_subset_to_disk(
         run.date,
@@ -340,27 +338,32 @@ def build_diagnostic_profile(
         lon,
         DIAGNOSTIC_PROFILE_VARIABLES,
         tuple(level_tokens),
-        product_key="diagnostic_profile_surface_v3" if include_surface_row else "diagnostic_profile_v2",
+        product_key="diagnostic_profile_surface_terrain_v1" if include_surface_row else "diagnostic_profile_terrain_v1",
         progress_callback=progress_callback,
     )
 
     frame = extract_profile_from_grib_file(path, progress_callback=progress_callback)
     with tempfile.TemporaryDirectory() as tmp:
         datasets = open_grib_datasets(path, Path(tmp))
-        microphysics = _microphysics_for_levels(datasets, selected_levels)
-        frame = frame.merge(microphysics, on="pressure_hpa", how="left")
-        if include_surface_row:
-            surface = _surface_row(datasets)
-            if surface is not None:
-                surface_height = float(surface["geopotential_height_m"])
-                surface_pressure = float(surface["pressure_hpa"])
-                frame = frame[
-                    (frame["geopotential_height_m"] >= surface_height - 20.0)
-                    & (frame["pressure_hpa"] <= surface_pressure + 5.0)
-                ].copy()
-                row = {column: np.nan for column in frame.columns}
-                row.update(surface)
-                frame = pd.concat([pd.DataFrame([row]), frame], ignore_index=True)
+        try:
+            try:
+                reference = read_model_surface(datasets)
+            except ValueError as exc:
+                raise GfsProfileError(f"Нет пригодных HGT/PRES поверхности GFS: {exc}") from exc
+            frame, terrain = screen_native_levels(frame, reference)
+            if frame.empty:
+                raise GfsProfileError("Нет пригодных изобарических уровней над модельным рельефом")
+            microphysics = _microphysics_for_levels(datasets, selected_levels)
+            frame = frame.merge(microphysics, on="pressure_hpa", how="left")
+            if include_surface_row:
+                surface = _surface_row(datasets, reference)
+                if surface is not None:
+                    row = {column: np.nan for column in frame.columns}
+                    row.update(surface)
+                    frame = pd.concat([pd.DataFrame([row]), frame], ignore_index=True)
+        finally:
+            for dataset in datasets:
+                dataset.close()
 
     frame = add_derived_parameters(frame)
     if "level_source" not in frame:
@@ -380,4 +383,5 @@ def build_diagnostic_profile(
         grid_lon=grid_lon,
         grib_path=path,
         dataframe=frame,
+        terrain=terrain,
     )

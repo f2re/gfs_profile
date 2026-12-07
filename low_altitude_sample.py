@@ -13,36 +13,31 @@ import pandas as pd
 
 from messenger.contracts import CommonProductResult, ProductAttachment
 from plot_style import METEO, apply_meteo_rcparams, style_axis
+from vertical_coordinates import ModelSurface, screen_native_levels, HEIGHT_COLUMN
 
 TOP_M = 4000.0
 LEVELS = (1000, 975, 950, 925, 900, 850, 800, 750, 700, 650, 600, 550, 500)
 SURFACE_SOURCE = "GFS surface/2 m/10 m"
 
 
-def lower_profile(frame: pd.DataFrame, top_m: float = TOP_M):
-    """Return strict above-terrain native levels and the terrain reference.
-
-    Zg difference is a geopotential-height coordinate relative to model terrain,
-    not a terrain clearance from a digital elevation model.
-    """
+def lower_profile(frame: pd.DataFrame, top_m: float = TOP_M, terrain=None):
+    """Select native isobaric rows relative to the verified model surface."""
     if "level_source" not in frame:
         raise ValueError("Missing model surface provenance")
-    surface = frame.loc[frame["level_source"] == SURFACE_SOURCE]
-    if len(surface) != 1:
-        raise ValueError("Exactly one model surface reference is required")
-    zs = float(surface.iloc[0]["geopotential_height_m"])
-    ps = float(surface.iloc[0]["pressure_hpa"])
-    if not np.isfinite([zs, ps]).all() or not 0 < ps <= 1100:
-        raise ValueError("Invalid model surface reference")
-    rows = frame.loc[frame["level_source"] == "GFS isobaric"].copy()
-    rows["height_above_model_surface_gpm"] = rows["geopotential_height_m"] - zs
-    h = rows["height_above_model_surface_gpm"]
-    p = rows["pressure_hpa"]
-    rows = rows.loc[np.isfinite(h) & np.isfinite(p) & (h >= 0) & (h <= top_m) &
-                    (p > 0) & (p <= ps)].sort_values("height_above_model_surface_gpm")
+    if terrain is None:
+        surface = frame.loc[frame["level_source"] == SURFACE_SOURCE]
+        if len(surface) != 1:
+            raise ValueError("Exactly one model surface reference is required")
+        reference = ModelSurface(float(surface.iloc[0]["geopotential_height_m"]),
+                                 float(surface.iloc[0]["pressure_hpa"]))
+    else:
+        reference = terrain.surface
+    native = frame.loc[frame["level_source"] == "GFS isobaric"]
+    rows, _audit = screen_native_levels(native, reference)
+    rows = rows.loc[rows[HEIGHT_COLUMN] <= top_m].sort_values(HEIGHT_COLUMN)
     if len(rows) < 2:
         raise ValueError("Insufficient valid above-terrain isobaric levels")
-    return rows, zs, ps
+    return rows, reference.zg_gpm, reference.pressure_hpa
 
 
 def render_lower_profile(result, rows, zs, ps, path):
@@ -137,7 +132,7 @@ def build_low_altitude_sample(point, run, lead=24):
 
     result = build_diagnostic_profile(run, lead, point.lat, point.lon,
                                       levels_hpa=LEVELS, include_surface_row=True)
-    rows, zs, ps = lower_profile(result.dataframe)
+    rows, zs, ps = lower_profile(result.dataframe, terrain=result.terrain)
     paths = []
     try:
         for suffix in (".png", ".csv"):

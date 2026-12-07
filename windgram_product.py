@@ -8,6 +8,7 @@ import pandas as pd
 
 from gfs_core import GfsProfileError, GfsRun, ProfileResult, ProgressCallback, canonical_leads
 from gfs_product_core import build_profile_for_levels
+from vertical_coordinates import HEIGHT_COLUMN, native_level_row, level_status
 
 WINDGRAM_LEVELS_HPA = (
     1000,
@@ -52,6 +53,8 @@ class WindgramCell:
     v_wind_ms: float | None
     wind_speed_ms: float | None
     wind_dir_deg: float | None
+    height_above_model_surface_gpm: float | None = None
+    level_status: str = "unknown"
 
 
 @dataclass(frozen=True)
@@ -92,13 +95,8 @@ def windgram_leads(lead_from: int = 0, lead_to: int = 120, step: int = 6) -> lis
 
 
 def _nearest_level_row(df: pd.DataFrame, level_hpa: int, tolerance_hpa: float = 35.0) -> pd.Series | None:
-    if df.empty or "pressure_hpa" not in df:
-        return None
-    idx = (df["pressure_hpa"] - level_hpa).abs().idxmin()
-    row = df.loc[idx]
-    if abs(float(row["pressure_hpa"]) - level_hpa) > tolerance_hpa:
-        return None
-    return row
+    # Compatibility name; native pressure coordinates must match exactly.
+    return native_level_row(df, level_hpa)
 
 
 def _nullable_float(row: pd.Series, name: str) -> float | None:
@@ -121,6 +119,7 @@ def _cell_from_profile(result: ProfileResult, level_hpa: int) -> WindgramCell:
             v_wind_ms=None,
             wind_speed_ms=None,
             wind_dir_deg=None,
+            level_status=level_status(getattr(result, "terrain", None), level_hpa, None),
         )
     return WindgramCell(
         lead_hour=result.lead_hour,
@@ -133,6 +132,8 @@ def _cell_from_profile(result: ProfileResult, level_hpa: int) -> WindgramCell:
         v_wind_ms=_nullable_float(row, "v_wind_ms"),
         wind_speed_ms=_nullable_float(row, "wind_speed_ms"),
         wind_dir_deg=_nullable_float(row, "wind_dir_deg"),
+        height_above_model_surface_gpm=_nullable_float(row, HEIGHT_COLUMN),
+        level_status="present",
     )
 
 
