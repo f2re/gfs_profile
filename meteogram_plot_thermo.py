@@ -83,6 +83,28 @@ def _draw_clouds(axis, x: np.ndarray, series: MeteogramSeries) -> None:
     )
 
 
+def temperature_axis_limits(finite):
+    """Adaptive display scale, retaining all finite lines/bands and label margin."""
+    values = np.asarray(finite, dtype=float)
+    values = values[np.isfinite(values)]
+    if not values.size:
+        return -20.0, 40.0, 10.0
+    lo, hi = float(values.min()), float(values.max())
+    span = hi - lo
+    pad = max(3.0, span * 0.10)
+    raw_lo, raw_hi = lo - pad, hi + pad
+    if raw_hi - raw_lo < 10.0:
+        mid = (lo + hi) / 2.0
+        raw_lo, raw_hi = mid - 5.0, mid + 5.0
+    width = raw_hi - raw_lo
+    step = 2.0 if width <= 16 else 5.0 if width <= 35 else 10.0
+    if width > 80:
+        step = 20.0
+    lower = math.floor(raw_lo / step) * step
+    upper = math.ceil(raw_hi / step) * step
+    return lower, upper, step
+
+
 def _draw_temperature(axis, x: np.ndarray, series: MeteogramSeries, tracked) -> None:
     _base_axis(axis, "°C")
     temperature = series.values("temperature_2m")
@@ -93,21 +115,14 @@ def _draw_temperature(axis, x: np.ndarray, series: MeteogramSeries, tracked) -> 
             [
                 series.statistic("temperature_2m", "q10"),
                 series.statistic("temperature_2m", "q90"),
+                series.statistic("temperature_2m", "q25"),
+                series.statistic("temperature_2m", "q75"),
                 series.statistic("dew_point_2m", "q10"),
                 series.statistic("dew_point_2m", "q90"),
             ]
         )
     finite = _combined_finite(scale_arrays)
-    lower = (
-        min(-20.0, math.floor((float(finite.min()) - 3.0) / 5.0) * 5.0)
-        if finite.size
-        else -20.0
-    )
-    upper = (
-        max(40.0, math.ceil((float(finite.max()) + 3.0) / 5.0) * 5.0)
-        if finite.size
-        else 40.0
-    )
+    lower, upper, tick_step = temperature_axis_limits(finite)
     _temperature_background(axis, lower, upper)
 
     if series.source.ensemble:
@@ -156,7 +171,7 @@ def _draw_temperature(axis, x: np.ndarray, series: MeteogramSeries, tracked) -> 
                 "--",
             )
     axis.set_ylim(lower, upper)
-    axis.set_yticks(np.arange(math.ceil(lower / 10) * 10, upper + 0.1, 10))
+    axis.set_yticks(np.arange(lower, upper + 0.1, tick_step))
     add_temperature_diagnostics(axis, x, series, tracked)
     _legend_above(axis, columns=4, fontsize=6.6)
     if np.isfinite(temperature).any():

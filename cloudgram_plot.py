@@ -75,12 +75,6 @@ def _precip_text(value: float | None) -> str:
 def _ceiling_text(value: float | None) -> str:
     if value is None:
         return "—"
-    if value >= 20000:
-        return ">20к"
-    if value >= 10000:
-        return ">10к"
-    if value >= 1000:
-        return f"{value / 1000:.1f}к"
     return f"{value:.0f}"
 
 
@@ -88,7 +82,7 @@ def _vis_text(value: float | None) -> str:
     if value is None:
         return "—"
     if value >= 10:
-        return ">10"
+        return "≥10"
     if value >= 3:
         return f"{value:.0f}"
     return f"{value:.1f}"
@@ -300,7 +294,8 @@ def _pro_cell(row: CloudgramRow, cell: CloudgramCell):
         value = cell.visibility_km
         if value is None:
             return "#E6EBF1", "—", METEO.axis_text
-        return _binned_color(value, VIS_BOUNDS, VIS_COLORS), _vis_text(value), value_text_color(value, param="visibility")
+        background, foreground = _visibility_colors(value)
+        return background, _vis_text(value), foreground
 
     if row.key == "ceiling":
         ceiling = surface_ceiling(cell)
@@ -366,11 +361,26 @@ def _simple_storm(cell: CloudgramCell) -> tuple[str, str, str]:
     return "#DC2626", "icon:storm_3", "#FFFFFF"
 
 
+def _visibility_colors(value: float) -> tuple[str, str]:
+    """Contrast follows the rendered background, not an unrelated risk scale."""
+    from matplotlib.colors import to_rgb
+
+    background = _binned_color(value, VIS_BOUNDS, VIS_COLORS)
+    rgb = to_rgb(background)
+    linear = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in rgb]
+    luminance = sum(c * w for c, w in zip(linear, (0.2126, 0.7152, 0.0722)))
+    # Pick black or white with the greater WCAG contrast ratio.
+    dark = (luminance + 0.05) / 0.05
+    light = 1.05 / (luminance + 0.05)
+    return background, "#FFFFFF" if light >= dark else "#000000"
+
+
 def _simple_visibility(cell: CloudgramCell) -> tuple[str, str, str]:
     value = cell.visibility_km
     if value is None:
         return "#E6EBF1", "—", METEO.axis_text
-    return _binned_color(value, VIS_BOUNDS, VIS_COLORS), _vis_text(value), "#FFFFFF" if value < 3 else METEO.axis_text
+    background, foreground = _visibility_colors(value)
+    return background, _vis_text(value), foreground
 
 
 def _simple_hazard(cell: CloudgramCell) -> tuple[str, str, str]:

@@ -203,10 +203,13 @@ def _draw_card_shell(ax, score: int, *, rounded: bool) -> None:
     ax.add_patch(patch)
 
 
-def _summary_text(assessment: CardAssessment) -> str:
+def _summary_text(assessment: CardAssessment, point_count: int) -> str:
     if not assessment.hazards:
-        return "Значимых рисков нет"
-    parts = [f"{hazard.label} {hazard.fraction * 100:.0f}%" for hazard in assessment.hazards[:2]]
+        return "Нет выделенных сигналов"
+    parts = [
+        f"{hazard.label} {round(hazard.fraction * point_count)}/{point_count} тчк."
+        for hazard in assessment.hazards[:2]
+    ]
     return "\n".join(parts)
 
 
@@ -235,9 +238,10 @@ def draw_simple_cards(ax, data: RouteProfileData) -> None:
                 draw_hazard_icon(card, hazard.key, (index + 1) / (len(hazards) + 1), 0.52,
                                  size=16, transform=card.transAxes, color=hazard.color, zorder=8)
         else:
-            card.text(0.5, 0.52, "?" if unknown_ceiling else "✓", ha="center", va="center", fontsize=16,
-                      color=PALETTE.muted if unknown_ceiling else AVIATION.safe, fontweight="bold")
-        summary = "ВНГО: нет данных" if unknown_ceiling and not hazards else _summary_text(assessment)
+            # A local risk category is not an operational clearance.
+            card.text(0.5, 0.52, "?" if unknown_ceiling else "·", ha="center", va="center", fontsize=16,
+                      color=PALETTE.muted, fontweight="bold")
+        summary = "ВНГО: нет данных" if unknown_ceiling and not hazards else _summary_text(assessment, len(group.point_indices))
         card.text(0.5, 0.28, summary, ha="center", va="center",
                   fontsize=8.4, color=PALETTE.muted, linespacing=1.12)
 
@@ -261,8 +265,9 @@ def draw_professional_cards(ax, data: RouteProfileData) -> None:
         precip = max((data.waypoints[index].surface.precip_mm or 0.0) for index in indices)
         vis_values = [data.waypoints[index].surface.visibility_km for index in indices if data.waypoints[index].surface.visibility_km is not None]
         vis = min(vis_values) if vis_values else None
+        vis_text = "—" if vis is None else f"{vis:.2f} км" if vis < 1 else f"{vis:.1f} км" if vis < 5 else f"{vis:.0f} км"
         ceiling_text = route_ceiling_text(data.waypoints[index].surface for index in indices)
         card.text(0.5, 0.40,
                   f"Vmax {vmax:.0f} м/с · P {precip:.1f} мм\n"
-                  f"VIS {'—' if vis is None else f'{vis:.0f} км'} · ВНГО {ceiling_text}",
+                  f"VIS {vis_text} · ВНГО {ceiling_text}",
                   ha="center", va="center", fontsize=8.4, color=PALETTE.muted, linespacing=1.3)
