@@ -138,6 +138,8 @@ def format_windgram_summary(data: Any, point: Any) -> str:
     speeds = [float(cell.wind_speed_ms) for cell in data.cells if getattr(cell, "wind_speed_ms", None) is not None]
     max_wind_line = f"Макс. ветер: {max(speeds):.1f} м/с\n" if speeds else ""
     top = min(int(value) for value in data.levels_hpa)
+    below = sum(getattr(cell, "level_status", None) == "below_ground" for cell in data.cells)
+    terrain_note = f"Под рельефом: {below} ячеек\n" if below else ""
     return (
         f"🟦 GFS 0.25 · срок × уровень · {PARAM_NAMES.get(data.param, data.param)}\n"
         f"Run {data.run.date} {data.run.cycle}Z · UTC\n"
@@ -146,7 +148,7 @@ def format_windgram_summary(data: Any, point: Any) -> str:
         f"📍 {getattr(point, 'label', 'точка')} · {float(data.requested_lat):.4f}, {float(data.requested_lon):.4f}\n"
         f"GFS grid: {float(data.grid_lat):.3f}, {float(data.grid_lon):.3f}\n"
         f"Уровни: 1000…{top} гПа · {len(data.levels_hpa)}\n"
-        f"{max_wind_line}"
+        f"{max_wind_line}{terrain_note}"
         f"{PARAM_CAPTIONS.get(data.param, PARAM_CAPTIONS['wind'])}\n"
         "GFS data"
     )
@@ -220,6 +222,8 @@ def build_windgram_product_result(
             "grid_lon": float(data.grid_lon),
             "levels": len(data.levels_hpa),
             "max_wind_ms": max(speeds) if speeds else None,
+            "below_ground_cells": sum(getattr(cell, "level_status", None) == "below_ground" for cell in data.cells),
+            "unknown_level_cells": sum(getattr(cell, "level_status", None) == "unknown" for cell in data.cells),
         }
         return CommonProductResult(
             product="windgram",

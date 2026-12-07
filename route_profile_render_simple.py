@@ -54,7 +54,7 @@ def _draw_temperature(ax, grid: RouteDisplayGrid):
 
 def _draw_clouds(ax, grid: RouteDisplayGrid) -> None:
     xx, yy = np.meshgrid(grid.x_km, grid.pressure_hpa)
-    cloud = np.ma.masked_where(grid.cloud_intensity < 0.34, grid.cloud_intensity)
+    cloud = np.ma.masked_invalid(np.ma.masked_where(grid.cloud_intensity < 0.34, grid.cloud_intensity))
     if not cloud.count():
         return
     ax.contourf(
@@ -91,7 +91,7 @@ def _draw_hazard_mass(
     threshold: float,
 ) -> None:
     xx, yy = np.meshgrid(grid.x_km, grid.pressure_hpa)
-    masked = np.ma.masked_where(intensity < threshold, intensity)
+    masked = np.ma.masked_invalid(np.ma.masked_where(intensity < threshold, intensity))
     if not masked.count():
         return
     ax.contourf(
@@ -118,7 +118,7 @@ def _draw_hazard_mass(
 
 def _draw_wind(ax, grid: RouteDisplayGrid) -> None:
     xx, yy = np.meshgrid(grid.x_km, grid.pressure_hpa)
-    wind = np.ma.masked_where(grid.wind_speed_ms < 20.0, grid.wind_speed_ms)
+    wind = np.ma.masked_invalid(np.ma.masked_where(grid.wind_speed_ms < 20.0, grid.wind_speed_ms))
     if wind.count():
         ax.contourf(
             xx,

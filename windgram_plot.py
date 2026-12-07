@@ -158,6 +158,8 @@ def write_windgram_png(data: WindgramData, param: str | None = None) -> Path:
     value_plot = value_matrix[::-1, :]
     direction_plot = direction[::-1, :]
     n_levels, n_leads = value_plot.shape
+    statuses = {(cell.pressure_hpa, cell.lead_hour): getattr(cell, "level_status", "unknown") for cell in data.cells}
+    native_gfs = data.model_label.startswith("GFS")
 
     cell_width = 0.64 if n_leads <= 25 else 0.43
     fig_width = max(12.0, n_leads * cell_width)
@@ -202,7 +204,10 @@ def write_windgram_png(data: WindgramData, param: str | None = None) -> Path:
             for x in range(n_leads):
                 value = value_plot[y, x]
                 wind_dir = direction_plot[y, x]
-                if math.isnan(value):
+                if not math.isfinite(value):
+                    if native_gfs:
+                        status = statuses.get((levels_top_down[y], data.leads[x]), "unknown")
+                        ax.text(x, y, "×" if status == "below_ground" else "—", ha="center", va="center", fontsize=9, color=METEO.axis_text)
                     continue
                 _annotate_cell(ax, x, y, float(value), float(wind_dir), n_leads, selected_param)
 
@@ -217,10 +222,11 @@ def write_windgram_png(data: WindgramData, param: str | None = None) -> Path:
         add_footer(
             fig,
             ("GFS data" if data.model_label.startswith("GFS") else f"{data.model_label} data")
-            + f" · {PARAM_FOOTERS[selected_param]} Zgср — средняя геопотенциальная высота MSL.",
+            + f" · {PARAM_FOOTERS[selected_param]} Zgср — средняя геопотенциальная высота MSL."
+            + ("\n× — под модельным рельефом; — нет данных" if native_gfs else ""),
             y=0.012,
         )
-        fig.tight_layout(rect=(0, 0.052, 1, 1))
+        fig.tight_layout(rect=(0, 0.075 if native_gfs else 0.052, 1, 1))
         fig.savefig(out_path, dpi=180, bbox_inches="tight")
     except Exception:
         out_path.unlink(missing_ok=True)

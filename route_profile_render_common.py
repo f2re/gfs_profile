@@ -88,6 +88,8 @@ def configure_axis(
     ax.set_xticks(xticks)
     ax.set_xticklabels([f"{value:.0f} км" for value in xticks], fontsize=7.2)
     style_axis(ax, grid=True)
+    # Unsupported cells remain grey rather than indicating clear conditions.
+    ax.set_facecolor("#e6e9ed")
     ax.grid(
         True,
         color=PALETTE.grid,
@@ -142,7 +144,7 @@ def draw_header(fig, data: RouteProfileData, *, professional: bool) -> None:
 def draw_mode_footer(fig) -> None:
     add_footer(
         fig,
-        "GFS data · высоты MSL · ВНГО AGL · ?/* — нет/неполные данные ВНГО",
+        "GFS data · Zg MSL · ВНГО AGL · серое поле: нет покрытия · ?/*: ВНГО неизвестен/неполон",
         y=0.012,
     )
 

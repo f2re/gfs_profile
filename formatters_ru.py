@@ -141,6 +141,9 @@ def format_profile_summary(result: ProfileResult) -> str:
             ]
         )
 
+    terrain = getattr(result, "terrain", None)
+    if terrain is not None:
+        lines.append(f"Рельеф модели: {terrain.surface.zg_gpm:.0f} гп.м · Ps {terrain.surface.pressure_hpa:.1f} гПа · исключено уровней: {len(terrain.excluded_below_ground)}")
     data_label = "GFS data" if result.model_label.startswith("GFS") else f"{result.model_label} data"
     lines.append(f"{data_label} · Zg MSL · ветер: откуда, °/м/с")
     return "\n".join(lines)
@@ -179,7 +182,13 @@ def _profile_csv_dataframe(result: ProfileResult) -> pd.DataFrame:
     export["RH_pct"] = export["RH_pct"].round(1)
     export["wind_from_deg"] = (export["wind_from_deg"].round() % 360).astype("Int64")
     export["wind_speed_ms"] = export["wind_speed_ms"].round(1)
-    return export.loc[:, PROFILE_CSV_COLUMNS]
+    export = export.loc[:, PROFILE_CSV_COLUMNS].copy()
+    terrain = getattr(result, "terrain", None)
+    if terrain is not None:
+        export["height_above_model_surface_gpm"] = df["height_above_model_surface_gpm"].round(1)
+        export["surface_zg_gpm"] = terrain.surface.zg_gpm
+        export["surface_pressure_hpa"] = terrain.surface.pressure_hpa
+    return export
 
 
 def write_profile_csv(result: ProfileResult) -> Path:

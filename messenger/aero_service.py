@@ -101,12 +101,15 @@ def _progress_adapter(callback: Callable[[ProgressEvent], None] | None):
 def format_aero_summary(result: Any, point: Any) -> str:
     requested_lat = float(getattr(result, "requested_lat", getattr(point, "lat", 0.0)))
     requested_lon = float(getattr(result, "requested_lon", getattr(point, "lon", 0.0)))
+    terrain = getattr(result, "terrain", None)
+    terrain_note = (f"Рельеф модели: {terrain.surface.zg_gpm:.0f} гп.м · Ps {terrain.surface.pressure_hpa:.1f} гПа\n" if terrain is not None else "")
     return (
         "🧾 GFS 0.25 · аэрологическая диаграмма\n"
         f"Run {result.run.date} {result.run.cycle}Z · +{int(result.lead_hour)} ч · "
         f"valid {result.valid_time_utc:%d.%m %H:%M UTC}\n"
         f"📍 {getattr(point, 'label', 'точка')} · {requested_lat:.4f}, {requested_lon:.4f}\n"
         f"GFS grid: {float(result.grid_lat):.3f}, {float(result.grid_lon):.3f}\n"
+        f"{terrain_note}"
         "Skew-T log-P · годограф · Zg MSL\n"
         "GFS data"
     )
@@ -168,6 +171,7 @@ def build_aero_product_result(
             "grid_lon": float(profile.grid_lon),
             "rows": int(len(profile.dataframe)),
             "icing_cat_are_model_proxies": True,
+            **({"terrain": profile.terrain.metadata()} if getattr(profile, "terrain", None) is not None else {}),
         }
         return CommonProductResult(
             product="aero",

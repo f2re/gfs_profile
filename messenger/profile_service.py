@@ -137,6 +137,7 @@ def build_profile_product(
             "source": "NOMADS GRIB Filter",
             "rows": int(len(result.dataframe)),
             "summary_html": html_summary,
+            **({"terrain": result.terrain.metadata()} if getattr(result, "terrain", None) is not None else {}),
         }
         return CommonProductResult(
             product="profile",

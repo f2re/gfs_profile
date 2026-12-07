@@ -383,6 +383,9 @@ def route_summary(data: RouteProfileData) -> str:
     reasons = ", ".join(worst.risk_reasons[:4])
     unknown_ceiling = sum(surface_ceiling(getattr(point, "surface", None)).status == "unknown" for point in data.waypoints)
     coverage_note = f"ВНГО: нет данных в {unknown_ceiling}/{len(data.waypoints)} точках\n" if unknown_ceiling else ""
+    terrain_info = route_terrain_metadata(data)
+    if terrain_info:
+        coverage_note += f"Под рельефом: {terrain_info['below_ground_cells']} узлов; неизвестно: {terrain_info['unknown_cells']}\n"
     return (
         f"✈️ GFS 0.25 · маршрутный профиль · {'Профи' if data.mode == 'pro' else 'Простой'}\n"
         f"🧭 {data.origin.label} → {data.destination.label}\n"
@@ -395,6 +398,29 @@ def route_summary(data: RouteProfileData) -> str:
     )
 
 
+def route_terrain_metadata(data):
+    """Expose actual source-level coverage; no inferred zero-risk cells."""
+    points = getattr(data, "waypoints", ())
+    if not points or not hasattr(data, "height_m"):
+        return None
+    if not any(getattr(point, "terrain", None) is not None for point in points):
+        return None
+    below = unknown = 0
+    for point in points:
+        audit = getattr(point, "terrain", None)
+        for i, pressure in enumerate(data.levels_hpa):
+            height = data.height_m[i, point.index]
+            status = level_status(audit, pressure, height if np.isfinite(height) else None)
+            below += status == "below_ground"
+            unknown += status == "unknown"
+    return {"below_ground_cells": below, "unknown_cells": unknown,
+            "vertical_coordinate": "Zg MSL; above model surface in gpm",
+            "surface_references": [
+                point.terrain.metadata() if getattr(point, "terrain", None) is not None else None
+                for point in points
+            ]}
+
+
 def route_csv_text(data: RouteProfileData) -> str:
     output = StringIO()
     writer = csv.writer(output)
@@ -403,7 +429,7 @@ def route_csv_text(data: RouteProfileData) -> str:
         "pressure_hpa", "height_m", "temperature_c", "rh_pct", "wind_speed_ms", "wind_dir_deg",
         "icing_score", "turbulence_score", "surface_phenomena", "visibility_km", "ceiling_m", "cape_jkg",
         "cb_score", "route_risk_score", "route_risk_label", "risk_reasons", "ceiling_status",
-        "level_status", "height_above_model_surface_gpm",
+        "level_status", "height_above_model_surface_gpm", "surface_zg_gpm", "surface_pressure_hpa",
     ])
     for point in data.waypoints:
         ceiling = surface_ceiling(point.surface)
@@ -441,6 +467,8 @@ def route_csv_text(data: RouteProfileData) -> str:
                 ceiling.status,
                 status,
                 _csv_value(height_agl, 1),
+                _csv_value(terrain.surface.zg_gpm, 3) if terrain is not None else "",
+                _csv_value(terrain.surface.pressure_hpa, 4) if terrain is not None else "",
             ])
     return output.getvalue()
 

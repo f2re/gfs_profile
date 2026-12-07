@@ -187,22 +187,37 @@ def build_route_display_grid(data: RouteProfileData, mode: str | None = None) ->
     x_target = np.linspace(0.0, max(1.0, float(data.total_distance_km)), x_count)
     pressure_target = np.linspace(float(np.max(pressure_source)), float(np.min(pressure_source)), pressure_count)
 
+    # Never turn a removed native level into a drawable value. A dense
+    # display cell is supported only by valid adjacent native coordinates.
+    native_support = np.isfinite(data.height_m)
+    def support(valid):
+        coverage = _resample_field(valid.astype(float), x_source, x_target,
+                                   pressure_source, pressure_target, method="linear")
+        return coverage >= 1.0 - 1e-9
+
+    masks = {}
+    def resample(name, values, method="pchip"):
+        values = np.asarray(values, dtype=float)
+        valid = native_support & np.isfinite(values)
+        masks[name] = support(valid)
+        field = _resample_field(np.where(valid, values, np.nan), x_source, x_target,
+                                pressure_source, pressure_target, method=method)
+        return np.where(masks[name], field, np.nan)
+
     fields = {
-        "temperature": _resample_field(data.temperature_c, x_source, x_target, pressure_source, pressure_target),
-        "humidity": _resample_field(data.humidity_pct, x_source, x_target, pressure_source, pressure_target),
-        "wind": _resample_field(data.wind_speed_ms, x_source, x_target, pressure_source, pressure_target),
-        "u": _resample_field(data.u_wind_ms, x_source, x_target, pressure_source, pressure_target),
-        "v": _resample_field(data.v_wind_ms, x_source, x_target, pressure_source, pressure_target),
-        # Categorical fields use linear interpolation; PCHIP is intentionally
-        # reserved for continuous physical variables.
-        "cloud_source": _resample_field(data.cloud_mask.astype(float), x_source, x_target, pressure_source, pressure_target, method="linear"),
-        "icing_source": _resample_field(np.asarray(data.icing_score, dtype=float) / 3.0, x_source, x_target, pressure_source, pressure_target, method="linear"),
-        "turbulence_source": _resample_field(np.asarray(data.turbulence_score, dtype=float) / 3.0, x_source, x_target, pressure_source, pressure_target, method="linear"),
+        "temperature": resample("temperature", data.temperature_c),
+        "humidity": resample("humidity", data.humidity_pct),
+        "wind": resample("wind", data.wind_speed_ms),
+        "u": resample("u", data.u_wind_ms),
+        "v": resample("v", data.v_wind_ms),
+        "cloud_source": resample("cloud_source", data.cloud_mask.astype(float), "linear"),
+        "icing_source": resample("icing_source", np.asarray(data.icing_score, dtype=float) / 3.0, "linear"),
+        "turbulence_source": resample("turbulence_source", np.asarray(data.turbulence_score, dtype=float) / 3.0, "linear"),
     }
 
     bearings = np.radians(route_bearings_deg(data))
     along_source = data.u_wind_ms * np.sin(bearings)[None, :] + data.v_wind_ms * np.cos(bearings)[None, :]
-    fields["along"] = _resample_field(along_source, x_source, x_target, pressure_source, pressure_target)
+    fields["along"] = resample("along", along_source)
 
     if mode_name == "simple":
         scalar_sigma = (0.65, 1.35)
@@ -227,6 +242,17 @@ def build_route_display_grid(data: RouteProfileData, mode: str | None = None) ->
     cloud_intensity = _clean_probability(cloud_seed, sigma=probability_sigma, support_threshold=0.22, minimum_pixels=minimum_pixels)
     icing_intensity = _clean_probability(fields["icing_source"], sigma=probability_sigma, support_threshold=0.18, minimum_pixels=minimum_pixels)
     turbulence_intensity = _clean_probability(fields["turbulence_source"], sigma=probability_sigma, support_threshold=0.18, minimum_pixels=minimum_pixels)
+
+    # Smoothing may spread values into holes; enforce support a second time.
+    temperature = np.where(masks["temperature"], temperature, np.nan)
+    humidity = np.where(masks["humidity"], humidity, np.nan)
+    wind_speed = np.where(masks["wind"], wind_speed, np.nan)
+    u_wind = np.where(masks["u"], u_wind, np.nan)
+    v_wind = np.where(masks["v"], v_wind, np.nan)
+    along_wind = np.where(masks["along"], along_wind, np.nan)
+    cloud_intensity = np.where(masks["cloud_source"] & masks["humidity"], cloud_intensity, np.nan)
+    icing_intensity = np.where(masks["icing_source"], icing_intensity, np.nan)
+    turbulence_intensity = np.where(masks["turbulence_source"], turbulence_intensity, np.nan)
 
     return RouteDisplayGrid(
         x_km=x_target,

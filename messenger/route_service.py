@@ -6,7 +6,7 @@ import re
 from typing import Any, Callable, NamedTuple
 
 from gfs_core import GfsProfileError, GfsRun, latest_available_run_for_lead, validate_lead
-from route_profile import ROUTE_DEFAULT_SPEED_KMH, ROUTE_MAX_SPEED_KMH, ROUTE_MIN_SPEED_KMH, write_route_csv
+from route_profile import ROUTE_DEFAULT_SPEED_KMH, ROUTE_MAX_SPEED_KMH, ROUTE_MIN_SPEED_KMH, write_route_csv, route_terrain_metadata
 from route_profile_contract import (
     ROUTE_SPATIAL_STEP_KM,
     ROUTE_SPATIAL_STEPS_KM,
@@ -205,6 +205,9 @@ def build_route_product_result(
             "origin": route_recipe_params(origin, destination, params)["origin"],
             "destination": route_recipe_params(origin, destination, params)["destination"],
         }
+        terrain = route_terrain_metadata(data)
+        if terrain is not None:
+            metadata["terrain"] = terrain
         return CommonProductResult(
             product="route",
             summary=route_summary(data),
