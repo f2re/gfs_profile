@@ -1,0 +1,52 @@
+{
+  "task_id": "PILOT-009",
+  "objective": "Reduce mobile visual noise and improve information hierarchy without changing source data, atmospheric algorithms or transport contracts",
+  "baseline_ref": "7ce1cea91ee04258a1504fd3d82656121e07682b",
+  "requirements": [
+    "R04",
+    "R06",
+    "R07",
+    "R08",
+    "R09",
+    "R11",
+    "R12",
+    "R14"
+  ],
+  "input_versions": {
+    "repo": "f2re/gfs_profile",
+    "baseline_live_run": "47889801429",
+    "baseline_ci": "47889801434",
+    "first_candidate": "d8ffb933f9ae49c09e9156c63865b902bab83732"
+  },
+  "risk": "standard",
+  "scope": [
+    "architect: common visual tokens, priority order and bounded changes",
+    "visualization-architect: native route pages, scalar and point direction, compact cloudgram/windgram",
+    "software-engineer: same renderer entrypoints, focused tests, reproducible live receipts",
+    "independent-verifier: separate blind review of source and actual images"
+  ],
+  "constraints": [
+    "no diagnostic or threshold changes; same route CSV simple/pro",
+    "hide zero glyph only at known nodes, preserve positive and unknown states",
+    "keep UTC, actual accumulation interval, native height semantics",
+    "no new bot commands or production deploy",
+    "no synthetic replacements for HTTP 429"
+  ],
+  "expected_artifacts": [
+    "17-image baseline audit",
+    "actual revised PNG/CSV and phone comparisons",
+    "unit/live checks, source receipts, explicit blockers"
+  ],
+  "budget": {
+    "max_active_agents": 3,
+    "max_repair_rounds": 2,
+    "time_minutes": 45
+  },
+  "owner_gate": false,
+  "allowed_tools": [
+    "GitHub API fallback",
+    "unit and live CI",
+    "local image inspection",
+    "separate native coding reviewer when available"
+  ]
+}

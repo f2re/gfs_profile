@@ -317,7 +317,7 @@ def render_route_page(data,indices,*,kind="core",top=ROUTE_DOMAIN_TOP_GPM,page=1
     fig=plt.figure(figsize=(WIDTH,11.9 if core else 8.9),dpi=200,facecolor=PAPER)
     path=None
     try:
-        gs=fig.add_gridspec(3 if core else 2,1,left=.172,right=.973,top=.842,bottom=.112 if core else .09,
+        gs=fig.add_gridspec(3 if core else 2,1,left=.172,right=.973,top=.822 if core else .825,bottom=.112 if core else .09,
                             hspace=.30 if core else .24,height_ratios=[2.1,4.5,3.1] if core else [1,1])
         ax=fig.add_subplot(gs[1 if core else 0]);bx=fig.add_subplot(gs[2 if core else 1]);pro=data.mode=="pro"
         _header(fig,data,top,page,page_count,kind)
@@ -326,13 +326,13 @@ def render_route_page(data,indices,*,kind="core",top=ROUTE_DOMAIN_TOP_GPM,page=1
             _axis(ax,data,indices,h,top,"Ветер, м/с",bottom=False)
             _node_labels(ax,data,indices,h,top,"wind",pro)
             draw_wind_scale(ax)
-            _axis(bx,data,indices,h,top,"Прокси · 0–3")
+            _axis(bx,data,indices,h,top,"Диагностика")
             _diagnostic_legend(bx)
             _diagnostic_nodes(bx,data,indices,h,top)
-            fig.text(.045,.078,"Север ↑ · стрелка: куда"+("; dd° — откуда." if pro else ".")+" Длина постоянна.",fontsize=10.8,color=INK)
-            fig.text(.045,.055,"Пусто — 0 на узлах; серое — нет покрытия; ?/— — н/д.",fontsize=10.6,color=INK)
-            fig.text(.045,.032,"○ штиль · UTC ≈ ETA · R: 0–4 км + поверхность.",fontsize=10.6,color=INK)
-            fig.text(.045,.009,"GFS data · R* — нет вертикальных узлов.",fontsize=10.4,color=MUTED)
+            fig.text(.045,.078,"Север ↑ · перенос по карте"+("; dd° — откуда." if pro else ".")+" Стрелки равны.",fontsize=10.4,color=INK)
+            fig.text(.045,.055,"Обл./ICE/CAT — прокси; пусто — 0; ×/?/— — н/д.",fontsize=10.5,color=INK)
+            fig.text(.045,.032,"○ штиль · серое — вне покрытия · UTC ≈ ETA.",fontsize=10.6,color=INK)
+            fig.text(.045,.009,"GFS · ICE/CAT 0–3 · R: 0–4 км + поверхность; R* без узлов.",fontsize=9.9,color=MUTED)
         else:
             _axis(ax,data,indices,h,top,"Температура / Td, °C",bottom=False)
             _node_labels(ax,data,indices,h,top,"temp",True)

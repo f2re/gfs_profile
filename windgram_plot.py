@@ -22,6 +22,8 @@ from plot_style import (
 from time_guides_plot import draw_utc_day_guides
 from windgram_product import WindgramData, normalize_windgram_param, windgram_matrices
 from wind_visual import (add_direction_symbol, wind_speed_label, wind_palette, contrasting_ink, wind_flow_unit)
+from product_visual_style import PAPER, INK, MUTED, MISSING, DIVIDER
+from time_blocks import utc_day_blocks
 
 PARAM_TITLES = {
     "wind": "скорость ветра V",
@@ -135,6 +137,70 @@ def _param_matrix_and_style(data: WindgramData, param: str):
     return speed, direction, cmap, norm
 
 
+def _write_short_windgram(data, selected_param):
+    """Phone-first pressure grid; all source levels and leads retained."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.patches import Rectangle
+    apply_meteo_rcparams(plt)
+    values,directions,cmap,norm=_param_matrix_and_style(data,selected_param)
+    speed=windgram_matrices(data)[0]
+    levels=list(reversed(data.levels_hpa))
+    status={(c.pressure_hpa,c.lead_hour):getattr(c,"level_status","unknown") for c in data.cells}
+    height_labels=_height_labels_by_level(data)
+    n=len(data.leads); nr=len(levels)
+    fig=plt.figure(figsize=(5.8,max(7.4,2.0+nr*.52)),dpi=200,facecolor=PAPER)
+    f=tempfile.NamedTemporaryFile(prefix="gfs_windgram_mobile_",suffix=_safe_suffix(data,selected_param),delete=False)
+    path=Path(f.name); f.close()
+    try:
+        heading={"wind":"ВЕТЕР","temp":"ТЕМПЕРАТУРА","rh":"ВЛАЖНОСТЬ"}[selected_param]
+        fig.text(.045,.978,heading+" × ДАВЛЕНИЕ",fontsize=13,weight="bold",color=MUTED,va="top")
+        fig.text(.045,.943,f"{data.model_label} · {data.run.date} {data.run.cycle}Z",fontsize=14.4,weight="bold",color=INK,va="top")
+        fig.text(.045,.912,f"Узел {data.grid_lat:.2f}°, {data.grid_lon:.2f}° · UTC · +{data.leads[0]}…+{data.leads[-1]} ч",fontsize=10.8,color=INK,va="top")
+        ax=fig.add_axes([.229,.142,.743,.715])
+        ax.set_xlim(-.5,n-.5);ax.set_ylim(nr-.5,-1.70);ax.set_axis_off()
+        for day,start,end in utc_day_blocks(_lead_guide_items(data)):
+            ax.text((start+end)/2,-1.46,day,ha="center",va="center",fontsize=12,weight="bold",color=INK)
+            if start: ax.plot([start-.5,start-.5],[-1.68,nr-.5],color=DIVIDER,lw=1.2,zorder=5)
+        for x,lead in enumerate(data.leads):
+            valid=data.run.run_datetime_utc+timedelta(hours=lead)
+            ax.text(x,-.96,valid.strftime("%HZ"),ha="center",va="center",fontsize=12.4,weight="bold",color=INK)
+            ax.text(x,-.64,f"+{lead}",ha="center",va="center",fontsize=10.1,color=MUTED)
+        ax.text(-.59,-1.03,"гПа",ha="right",va="center",fontsize=11.2,color=INK,weight="bold")
+        ax.text(-.59,-.65,"Zgср, км",ha="right",va="center",fontsize=10.2,color=MUTED)
+        for y,p in enumerate(levels):
+            src=nr-1-y
+            # Original mean MSL height, not a terrain-relative coordinate.
+            zlabel=height_labels[p].split("\n")[-1].replace("Zgср ","").replace(" км","")
+            ax.text(-.59,y-.17,str(p),ha="right",va="center",fontsize=12.0,color=INK,weight="bold")
+            ax.text(-.59,y+.20,zlabel,ha="right",va="center",fontsize=10.2,color=MUTED)
+            for x,lead in enumerate(data.leads):
+                value=values[src,x]
+                bg=cmap(norm(value)) if np.isfinite(value) else MISSING
+                ax.add_patch(Rectangle((x-.48,y-.46),.96,.92,facecolor=bg,edgecolor=PAPER,lw=.6))
+                if not np.isfinite(value):
+                    txt="×" if status.get((p,lead))=="below_ground" else "—"
+                    ax.text(x,y,txt,ha="center",va="center",fontsize=13,color=MUTED)
+                    continue
+                ink=contrasting_ink(bg)
+                number=wind_speed_label(value) if selected_param=="wind" else _format_cell_value(value,selected_param)
+                ax.text(x,y+.24,number,ha="center",va="center",fontsize=13.7,color=ink,weight="bold")
+                add_direction_symbol(ax,x,y-.22,speed[src,x],directions[src,x],size=17.3,color=ink)
+        unit={"wind":"м/с","temp":"°C","rh":"%"}[selected_param]
+        fig.text(.045,.108,f"Число — {unit} · Север ↑ · стрелка — перенос по карте.",fontsize=10.8,color=INK)
+        fig.text(.045,.081,"○ штиль · ? направление н/д · — нет данных.",fontsize=10.6,color=INK)
+        fig.text(.045,.054,"× под рельефом · Zgср — средняя высота MSL.",fontsize=10.6,color=INK)
+        fig.text(.045,.021,"GFS data" if data.model_label.startswith("GFS") else f"{data.model_label} data",fontsize=10.3,color=MUTED)
+        fig.savefig(path,dpi=200,facecolor=PAPER)
+        return path
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
+    finally:
+        plt.close(fig)
+
+
 def write_windgram_png(data: WindgramData, param: str | None = None) -> Path:
     import matplotlib
 
@@ -142,6 +208,8 @@ def write_windgram_png(data: WindgramData, param: str | None = None) -> Path:
     import matplotlib.pyplot as plt
 
     selected_param = normalize_windgram_param(param or data.param)
+    if 1<=len(data.leads)<=6 and len(data.levels_hpa)<=20:
+        return _write_short_windgram(data,selected_param)
     apply_meteo_rcparams(plt)
 
     value_matrix, direction, cmap, norm = _param_matrix_and_style(data, selected_param)

@@ -20,3 +20,6 @@
 
 [PILOT-008](PILOT-008/task.json): две реальные внешние research-сессии завершены (семантика ветра и визуальная оценка), выбран общий экранный вектор; интеграция в одном контексте. Независимый native review не выполнен.
 
+[PILOT-009](PILOT-009/ADR.md): direct visual review of all 17 baseline model PNGs at 390px; prioritise mobile visual hierarchy, remove zero marker noise, separate H/M/L and preserve accumulation intervals. Native independent code review still blocked.
+
+

@@ -6,6 +6,10 @@ from PIL import Image
 from product_visual_style import signal_display_state, visibility_tint, ceiling_tint, precip_amount_text, MISSING
 from cloudgram_mobile import mobile_cell, mobile_rows
 from test_cloudgram_plot_modes import CloudgramPlotModeTests
+from test_windgram_plot import cell
+from windgram_product import WindgramData
+from windgram_plot import write_windgram_png
+from gfs_core import GfsRun
 from cloudgram_render import write_cloudgram_png
 
 
@@ -32,6 +36,9 @@ class ProductVisualHierarchyTests(unittest.TestCase):
                                        visibility_km=.05) for c,t in zip(data.cells,(1,3,None))])
         keys=[k for k,_ in mobile_rows(data)]
         self.assertIn("interval",keys)
+        simple_keys=[k for k,_ in mobile_rows(data,True)]
+        self.assertIn("layers",simple_keys)
+        self.assertNotIn("high",simple_keys)
         self.assertEqual(mobile_cell("high",data.cells[0])[1],"0")
         self.assertEqual(mobile_cell("mid",data.cells[0])[1],"45")
         self.assertEqual(mobile_cell("low",data.cells[0])[1],"—")
@@ -42,6 +49,19 @@ class ProductVisualHierarchyTests(unittest.TestCase):
         same=replace(data,cells=[replace(c,precip_interval_hours=3) for c in data.cells])
         self.assertNotIn("interval",[k for k,_ in mobile_rows(same)])
         self.assertIn("3 ч",dict(mobile_rows(same))["precip"])
+
+    def test_short_windgram_keeps_all_pressure_rows(self):
+        data=WindgramData(run=GfsRun("20260703","00"),requested_lat=45.,requested_lon=39.,grid_lat=45.,grid_lon=39.,
+                          leads=[0,6,12],levels_hpa=[850,700],cells=[cell(lead,p,1500. if p==850 else 3000.)
+                          for lead in (0,6,12) for p in (850,700)],param="wind")
+        for param in ("wind","temp","rh"):
+            path=write_windgram_png(data,param)
+            try:
+                with Image.open(path) as image:
+                    self.assertEqual(image.width,1160)
+                    self.assertGreater(image.height,image.width)
+            finally:
+                path.unlink(missing_ok=True)
 
     def test_short_cloudgram_is_phone_first(self):
         data=CloudgramPlotModeTests()._data()

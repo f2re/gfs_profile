@@ -23,7 +23,9 @@ def mobile_rows(data, simple=False):
           ("precip","Осадки, мм"+("\nза "+intervals[0]+" ч" if common else ""))]
     if not common:
         rows.append(("interval","Δt, ч"))
-    rows += [("total","Облака, %"),("high","  верх"),("mid","  сред"),("low","  низ"),("cb","Конвекция" if simple else "Конв. 0–3")]
+    rows.append(("total","Облака, %"))
+    rows.extend([("layers","В / С / Н")] if simple else [("high","  верх"),("mid","  сред"),("low","  низ")])
+    rows.append(("cb","Конвекция" if simple else "Конв. 0–3"))
     return rows
 
 
@@ -85,19 +87,28 @@ def render_mobile_cloudgram(data, *, simple=False):
             ax.text(-.60,y,label,ha="right",va="center",fontsize=11.5 if key!="precip" else 10.7,
                     color=INK,weight="medium",clip_on=False)
             for x,c in enumerate(data.cells):
+                if key=="layers":
+                    for i,name in enumerate(("high","mid","low")):
+                        value=getattr(c,name+"_cloud_pct",None)
+                        bg=_cloud_band_color(value) if finite(value) else MISSING
+                        ax.add_patch(Rectangle((x-.48,y-.46+i*.92/3),.96,.92/3,facecolor=bg,edgecolor=PAPER,lw=.5))
+                        if not finite(value):
+                            ax.text(x,y-.46+(i+.5)*.92/3,"—",ha="center",va="center",fontsize=8,color=MUTED)
+                    continue
                 bg,txt=mobile_cell(key,c,simple)
                 ax.add_patch(Rectangle((x-.48,y-.46),.96,.92,facecolor=bg,edgecolor=PAPER,lw=.6))
                 ax.text(x,y,txt,ha="center",va="center",fontsize=12.2 if n<=5 else 11.4,
                         color=contrasting_ink(bg),weight="bold" if key in {"hazard","vis","ceiling"} else "medium")
-            if key in {"hazard","ceiling","interval","low"}:
+            if key in {"hazard","ceiling","interval","low","layers"}:
                 ax.plot([-.5,n-.5],[y+.5,y+.5],color=DIVIDER,lw=.7,zorder=4)
         fig.text(.045,.094,"ВНГО над землёй · «нет» — нет потолка · — нет данных.",fontsize=10.2,color=INK)
-        fig.text(.045,.060,"Риск и конвекция — модельные баллы; не вероятность.",fontsize=10.2,color=INK)
+        fig.text(.045,.060,("В/С/Н — верх / сред / низ; темнее — больше облаков." if simple else
+                 "Риск и конвекция — модельные баллы; не вероятность."),fontsize=10.2,color=INK)
         if data.missing_fields:
             note="Нет полей: "+", ".join(data.missing_fields)
             fig.text(.045,.012,textwrap.shorten(note,width=66,placeholder="…"),fontsize=9.7,color=MUTED)
         else:
-            fig.text(.045,.025,"GFS data",fontsize=10.2,color=MUTED)
+            fig.text(.045,.025,"GFS data · модельные баллы",fontsize=10.2,color=MUTED)
         fig.savefig(out,dpi=200,facecolor=PAPER)
         return out
     except Exception:

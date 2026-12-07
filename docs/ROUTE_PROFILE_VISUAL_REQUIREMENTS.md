@@ -25,3 +25,8 @@
 
 ## Временно-высотный эксперимент
 `time_height_sample.py` использует нативный windgram: те же графические примитивы, X=valid UTC, Y=ΔZg, два раздельных поля ветер/RH. Только исследовательский образец на пяти сроках, не замена /windgram. Горное покрытие и пагинация временной продукции требуют отдельной приёмки. Аэрограмма Skew-T сохраняет log-P, портретный нижний профиль остаётся её дополнением; новый мобильный Skew-T не выпущен.
+
+## PILOT-009 — mobile visual hierarchy
+
+Surface restrictions appear first, with established VIS/ceiling thresholds emphasised by colour. Route zero-score glyphs are omitted only for known values; positive and missing signals stay distinct. Wind direction stays a geographic vector; the scale uses numeric breakpoints. Shared axis labels, compact legends and unboxed scalar labels reduce repetition without dropping native source nodes. Short (≤6 forecast columns) cloudgram and pressure windgram use compact portrait tables; cloudgram pro shows individual H/M/L values and actual precipitation intervals, simple shows three cloud bands. Longer horizons retain the existing wide renderer. Point mobile direction uses the common arrows. Skew-T, full-column overview, meteogram and regional map design remain separate next-stage work. See [PILOT-009](agent-work/PILOT-009/ADR.md).
+
