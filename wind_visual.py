@@ -111,7 +111,7 @@ def _draw_symbol(box,speed,direction,cx,cy,length,color):
     elif state=="calm":
         box.add_artist(Circle((cx,cy),length*.22,fill=False,ec=color,lw=1.9))
     else:
-        box.add_artist(Text(cx,cy,"?" if state=="unknown_direction" else "×",ha="center",va="center",
+        box.add_artist(Text(cx,cy,"?" if state=="unknown_direction" else "—",ha="center",va="center",
                             fontsize=max(10.,length*.70),color=color,weight="bold"))
 
 

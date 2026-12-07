@@ -314,7 +314,7 @@ def render_route_page(data,indices,*,kind="core",top=ROUTE_DOMAIN_TOP_GPM,page=1
             _surface_table(fig.add_subplot(gs[2]),data,indices,h)
             fig.text(.045,.101,"Север ↑ · стрелка: горизонтальный перенос (куда).",fontsize=10.5,color=INK)
             fig.text(.045,.082,"Цвет и число — м/с; длина стрелки постоянна."+(" dd° — откуда." if pro else ""),fontsize=10.0,color=INK)
-            fig.text(.045,.063,"○ — штиль; ?/× — н/д; серое — нет покрытия.",fontsize=10.2,color=INK)
+            fig.text(.045,.063,"○ — штиль; ?/— — н/д; серое — нет покрытия.",fontsize=10.2,color=INK)
             fig.text(.045,.044,"◆ облачный прокси  ■ лёд  ● CAT (0–3); · — 0.",fontsize=10.3,color=INK)
             fig.text(.045,.025,"¹ День/час UTC, срок GFS ≈ ETA.  ² R: 0–4 км + поверхность.",fontsize=10,color=INK)
             fig.text(.045,.008,"GFS data · ICE/CAT — прокси; R* — нет вертикальных узлов.",fontsize=9.7,color=INK)

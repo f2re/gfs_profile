@@ -219,7 +219,7 @@ def write_windgram_png(data: WindgramData, param: str | None = None) -> Path:
         add_footer(
             fig,
             ("GFS data" if data.model_label.startswith("GFS") else f"{data.model_label} data")
-            + f" · {PARAM_FOOTERS[selected_param]}\nСевер ↑, стрелки — горизонтальный перенос; ○ штиль, ?/× н/д. Zgср — средняя Zg MSL."
+            + f" · {PARAM_FOOTERS[selected_param]}\nСевер ↑, стрелки — горизонтальный перенос; ○ штиль, ?/— н/д. Zgср — средняя Zg MSL."
             + ("\n× — под модельным рельефом; — нет данных" if native_gfs else ""),
             y=0.012,
         )

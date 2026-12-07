@@ -41,7 +41,7 @@ def render_time_height(data,point,path,top=4000):
         fig.text(.045,.94,str(point.label)[:38],fontsize=20,weight="bold",color="#182838",va="top")
         fig.text(.045,.898,f"GFS {data.run.date} {data.run.cycle}Z · +{data.leads[0]}…+{data.leads[-1]} ч",fontsize=11.5,color="#182838",va="top")
         fig.text(.045,.87,f"0–{top/1000:g} км над рельефом модели (ΔZg)",fontsize=12,weight="bold",color="#182838",va="top")
-        gs=fig.add_gridspec(2,1,left=.159,right=.973,top=.818,bottom=.137,hspace=.26)
+        gs=fig.add_gridspec(2,1,left=.159,right=.973,top=.818,bottom=.178,hspace=.28)
         for row,kind,title in ((0,"wind","Ветер, м/с"),(1,"rh","Относительная влажность, %")):
             ax=fig.add_subplot(gs[row])
             _axis(ax,view,indices,heights,top,title,column_labels=labels)
@@ -51,7 +51,7 @@ def render_time_height(data,point,path,top=4000):
         fig.text(.045,.102,"День/час UTC и заблаговременность +ч.",fontsize=10.5,color="#182838")
         fig.text(.045,.079,"Север ↑ · стрелка: горизонтальный перенос; dd° — откуда.",fontsize=10.0,color="#182838")
         fig.text(.045,.056,"Цвет и число — м/с; длина стрелки постоянна.",fontsize=10.2,color="#182838")
-        fig.text(.045,.033,"○ штиль; ?/× н/д; серое — нет покрытия; узлы нативные.",fontsize=10.1,color="#182838")
+        fig.text(.045,.033,"○ штиль; ?/— н/д; серое — нет покрытия; узлы нативные.",fontsize=10.1,color="#182838")
         fig.text(.045,.010,"GFS data · исследовательский формат",fontsize=10.1,color="#182838")
         fig.savefig(path,dpi=200,facecolor=fig.get_facecolor())
     finally:
