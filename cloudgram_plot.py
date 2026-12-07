@@ -537,6 +537,6 @@ def _write_cloudgram_simple_png(data: CloudgramData) -> Path:
 
 
 def write_cloudgram_png(data: CloudgramData, mode: str = "pro") -> Path:
-    if mode == "simple":
-        return _write_cloudgram_simple_png(data)
-    return _write_cloudgram_pro_png(data)
+    # Both entrypoints use the audited common renderer; lazy import avoids a cycle.
+    from cloudgram_render import write_cloudgram_png as render
+    return render(data, mode=mode)

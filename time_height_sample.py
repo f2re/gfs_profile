@@ -12,6 +12,7 @@ from plot_style import apply_meteo_rcparams
 from route_profile_mobile import _axis, _node_labels, POINTS_PER_PAGE
 from windgram_product import build_windgram_data, windgram_matrices
 from wind_visual import draw_wind_scale, WIND_VISUAL_VERSION
+from product_visual_style import PAPER, INK, MUTED
 
 
 def render_time_height(data,point,path,top=4000):
@@ -35,24 +36,23 @@ def render_time_height(data,point,path,top=4000):
     labels=[valid[lead].strftime("%d/%HZ")+"\n+"+str(lead) for lead in data.leads]
     indices=tuple(range(len(data.leads)))
     apply_meteo_rcparams(plt)
-    fig=plt.figure(figsize=(5.6,10.4),dpi=200,facecolor="#F4F7F9")
+    fig=plt.figure(figsize=(5.6,9.8),dpi=200,facecolor=PAPER)
     try:
         fig.text(.045,.975,"ВРЕМЯ × ВЫСОТА",fontsize=13,weight="bold",color="#39576B",va="top")
         fig.text(.045,.94,str(point.label)[:38],fontsize=20,weight="bold",color="#182838",va="top")
         fig.text(.045,.898,f"GFS {data.run.date} {data.run.cycle}Z · +{data.leads[0]}…+{data.leads[-1]} ч",fontsize=11.5,color="#182838",va="top")
         fig.text(.045,.87,f"0–{top/1000:g} км над рельефом модели (ΔZg)",fontsize=12,weight="bold",color="#182838",va="top")
-        gs=fig.add_gridspec(2,1,left=.159,right=.973,top=.818,bottom=.178,hspace=.28)
+        gs=fig.add_gridspec(2,1,left=.159,right=.973,top=.835,bottom=.155,hspace=.22)
         for row,kind,title in ((0,"wind","Ветер, м/с"),(1,"rh","Относительная влажность, %")):
             ax=fig.add_subplot(gs[row])
-            _axis(ax,view,indices,heights,top,title,column_labels=labels)
+            _axis(ax,view,indices,heights,top,title,column_labels=labels,bottom=row==1)
             _node_labels(ax,view,indices,heights,top,kind,True)
             if kind=="wind":
                 draw_wind_scale(ax)
-        fig.text(.045,.102,"День/час UTC и заблаговременность +ч.",fontsize=10.5,color="#182838")
-        fig.text(.045,.079,"Север ↑ · стрелка: горизонтальный перенос; dd° — откуда.",fontsize=10.0,color="#182838")
-        fig.text(.045,.056,"Цвет и число — м/с; длина стрелки постоянна.",fontsize=10.2,color="#182838")
-        fig.text(.045,.033,"○ штиль; ?/— н/д; серое — нет покрытия; узлы нативные.",fontsize=10.1,color="#182838")
-        fig.text(.045,.010,"GFS data · исследовательский формат",fontsize=10.1,color="#182838")
+        fig.text(.045,.088,"День/час UTC · +ч; числа — нативные узлы.",fontsize=11,color=INK)
+        fig.text(.045,.062,"Север ↑ · стрелка: куда; dd° — откуда. Длина постоянна.",fontsize=10.6,color=INK)
+        fig.text(.045,.036,"○ штиль · ?/— н/д · серое — нет покрытия.",fontsize=10.8,color=INK)
+        fig.text(.045,.010,"GFS data · исследовательский формат",fontsize=10.5,color=MUTED)
         fig.savefig(path,dpi=200,facecolor=fig.get_facecolor())
     finally:
         plt.close(fig)

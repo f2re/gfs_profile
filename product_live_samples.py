@@ -102,6 +102,7 @@ def main():
         from time_height_sample import build_time_height_sample
         tasks = [
             ("cloudgram_pro", lambda: build_cloudgram_product_result(MOSCOW, 24, 36, 3, mode="pro", run=run, progress_callback=progress)),
+            ("cloudgram_simple", lambda: build_cloudgram_product_result(MOSCOW, 24, 36, 3, mode="simple", run=run, progress_callback=progress)),
             ("windgram", lambda: build_windgram_product_result(MOSCOW, 24, 36, 3, run=run, progress_callback=progress)),
             ("windgram_height_research", lambda: build_time_height_sample(MOSCOW,run,24,36,3)),
             ("meteogram", lambda: build_meteogram_product_result(MOSCOW, source_id="gfs", days=2, progress_callback=progress)),

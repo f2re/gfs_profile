@@ -146,6 +146,9 @@ def _write_cloudgram_simple_png(data: CloudgramData) -> Path:
 
 
 def write_cloudgram_png(data: CloudgramData, mode: str = "pro") -> Path:
+    from cloudgram_mobile import MOBILE_MAX_COLUMNS, render_mobile_cloudgram
+    if 1 <= len(data.cells) <= MOBILE_MAX_COLUMNS:
+        return render_mobile_cloudgram(data, simple=mode=="simple")
     if mode == "simple":
         return _write_cloudgram_simple_png(data)
     return _write_cloudgram_pro_png(data)

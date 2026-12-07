@@ -151,11 +151,11 @@ def add_wind_glyph(ax,x,z,speed,direction,*,pro=False,label_z=None):
 def draw_wind_scale(ax):
     """Six fixed speed classes, not risk categories, beside the short title."""
     from matplotlib.patches import Rectangle
-    start=.40
+    start=.41
     step=(1-start)/len(WIND_COLORS)
     for i,(color,label) in enumerate(zip(WIND_COLORS,WIND_LABELS)):
         x=start+i*step
         ax.add_patch(Rectangle((x,1.018),step-.005,.027,transform=ax.transAxes,
                                fc=color,ec="#7895A6",lw=.4,clip_on=False,zorder=5))
-        ax.text(x+step/2,1.053,label,ha="center",va="bottom",fontsize=9.2,color=WIND_INK,
+        ax.text(x+step/2,1.053,label,ha="center",va="bottom",fontsize=10.1,color=WIND_INK,
                 transform=ax.transAxes,clip_on=False)

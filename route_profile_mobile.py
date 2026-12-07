@@ -16,16 +16,17 @@ from plot_style import apply_meteo_rcparams
 from route_low_domain import ROUTE_DOMAIN_TOP_GPM, route_native_heights
 from vertical_coordinates import native_level_row
 from wind_visual import (wind_speed_color, add_wind_glyph, draw_wind_scale, GLYPH_H_PT, WIND_INK)
+from product_visual_style import (PAPER, INK, MUTED, GRID, MISSING, DIVIDER, RISK_TINTS,
+                                  visibility_tint, ceiling_tint, signal_display_state)
 
 POINTS_PER_PAGE = 5
 MAX_INLINE_IMAGES = 4
-RENDER_VERSION = "route_native_mobile_v2"
+RENDER_VERSION = "route_native_mobile_v3"
 WIDTH = 5.6
-GREY = "#DCE3E8"
-INK = "#182838"
+GREY = MISSING
 ICE = ("#E6EDF1", "#B7DCF6", "#4395D5", "#185795")
 CAT = ("#E6EDF1", "#FBE3B5", "#E8A04C", "#AB4E13")
-RISK = ("#EDF1F4", "#F9E7B0", "#F7CCA3", "#F4BFC2")
+RISK = RISK_TINTS[:4]
 
 
 def page_groups(count, size=POINTS_PER_PAGE):
@@ -115,15 +116,16 @@ def _axis(ax,data,indices,h,top,title,*,bottom=True,column_labels=None):
     ax.tick_params(axis="x",length=0,pad=2,labelbottom=bottom)
     ax.tick_params(axis="y",length=2,pad=2)
     ax.set_title(title,loc="left",fontsize=15,weight="bold",color=INK,pad=7)
-    ax.grid(axis="y",which="major",color="#BBC9D4",lw=.7)
-    ax.grid(axis="y",which="minor",color="#E2E8ED",lw=.45)
+    ax.grid(axis="y",which="major",color=DIVIDER,lw=.65)
+    ax.grid(axis="y",which="minor",color=GRID,lw=.32)
     ax.set_axisbelow(True)
     for x,j in enumerate(indices):
         for a,b in native_gaps(h[:,j],top):
             ax.add_patch(Rectangle((x-.49,a),.98,b-a,fc=GREY,ec="none",zorder=0))
-        ax.axvline(x-.5,color="#D0DAE2",lw=.7,zorder=1)
-    for spine in ax.spines.values():
-        spine.set_color("#B8C8D4");spine.set_linewidth(.7)
+        ax.axvline(x-.5,color=DIVIDER,lw=.65,zorder=1)
+    for name,spine in ax.spines.items():
+        spine.set_visible(name in ("left","bottom"))
+        spine.set_color(DIVIDER);spine.set_linewidth(.7)
 
 
 def _continuous_column(ax,x,z,values,top,color,*,u=None,v=None,alpha=.47):
@@ -187,27 +189,32 @@ def _node_labels(ax,data,indices,h,top,kind,pro):
                 td=row.get("dewpoint_c") if row is not None else None
                 labels.append(f"{v:.0f}/{_fmt(td)}" if _finite(v) else "?")
             colors=[("#F7D9CB" if v>=0 else "#CBE3F8") if _finite(v) else GREY for v in values]
-            priority=np.where(np.isfinite(values),-abs(values),-1000)
-            font=11.9
+            priority=np.where(np.isfinite(values),-abs(values),1000)
+            font=12.6
             _continuous_column(ax,x,z,values,top,lambda v:"#F7D9CB" if v>=0 else "#CBE3F8")
         else:
             values=np.asarray(data.humidity_pct[:,j],float)
             labels=[_fmt(v) if _finite(v) else "?" for v in values]
             colors=[("#A7D2EF" if v>=90 else "#D0E5F4" if v>=80 else "#EDF2F6") if _finite(v) else GREY for v in values]
-            priority=np.where(np.isfinite(values),values,-1)
+            priority=np.where(np.isfinite(values),values,1000)
             font=13.
             _continuous_column(ax,x,z,values,top,lambda v:"#A7D2EF" if v>=90 else "#D0E5F4" if v>=80 else "#EDF2F6")
         candidates=np.flatnonzero(valid)
-        chosen=select_label_indices(z,candidates,top=top,axis_inches=axis_inches,font=font,priority=priority)
+        # Prioritise coverage endpoints and extrema, then thin only the text.
+        if candidates.size:
+            priority=priority.copy()
+            priority[candidates[[0,-1]]]+=200
+            finite_ids=candidates[np.isfinite(values[candidates])]
+            if finite_ids.size:
+                priority[finite_ids[np.argmin(values[finite_ids])]]+=150
+                priority[finite_ids[np.argmax(values[finite_ids])]]+=150
+        chosen=select_label_indices(z,candidates,top=top,axis_inches=axis_inches,font=font+4,priority=priority)
         for i in candidates:
-            if not _finite(values[i]):
-                ax.scatter(x,z[i],s=14,marker="x",color="#778694",zorder=3)
-            else:
-                ax.scatter(x,z[i],s=24,marker="s",fc=colors[i],ec="#4E7187",lw=.65,zorder=3)
+            ax.plot([x-.47,x-.405],[z[i],z[i]],color=MUTED if _finite(values[i]) else "#9AA8B3",
+                    lw=.8,zorder=3,solid_capstyle="butt")
             if i in chosen:
                 ax.text(x,z[i],labels[i],ha="center",va=_align(z[i],top),fontsize=font,
-                        color=INK,weight="medium",zorder=4,clip_on=True,
-                        bbox={"boxstyle":"round,pad=.13","fc":colors[i],"ec":"none","alpha":.98})
+                        color=INK,weight="medium",zorder=4,clip_on=True)
 
 
 def _diagnostic_nodes(ax,data,indices,h,top):
@@ -215,17 +222,16 @@ def _diagnostic_nodes(ax,data,indices,h,top):
     for x,j in enumerate(indices):
         z=h[:,j];valid=np.isfinite(z)&(z>=0)&(z<=top)
         profile=getattr(data.waypoints[j],"profile",None)
-        for boundary in (-.16,.16):
-            ax.axvline(x+boundary,color="#DCE4EA",lw=.6,zorder=1)
-        # Cloud proxy is a separate lane, not the RH field or cloud fraction.
+        # Cloud is a proxy; retain each positive native node, not a
+        # fabricated continuous cloud layer. Known zero is deliberately blank.
         for i in np.flatnonzero(valid):
-            if not np.isfinite([data.temperature_c[i,j],data.humidity_pct[i,j]]).all():
-                ax.scatter(x-.32,z[i],s=15,marker="x",color="#7B8993",zorder=3)
-            elif bool(data.cloud_mask[i,j]):
-                ax.scatter(x-.32,z[i],s=19,marker="D",color="#647D90",zorder=3)
-            else:
-                ax.scatter(x-.32,z[i],s=7,marker=".",color="#B8C7D1",zorder=3)
-        for field,lane,palette in (("icing_score",0.,ICE),("turbulence_score",.32,CAT)):
+            cloud_known=np.isfinite([data.temperature_c[i,j],data.humidity_pct[i,j]]).all()
+            state=signal_display_state(data.cloud_mask[i,j],cloud_known)
+            if state=="unknown":
+                ax.scatter(x-.30,z[i],s=18,marker="x",color=MUTED,zorder=3)
+            elif state=="active":
+                ax.scatter(x-.30,z[i],s=28,marker="D",color="#64849A",zorder=3)
+        for field,lane,palette in (("icing_score",0.,ICE),("turbulence_score",.30,CAT)):
             scores=np.asarray(getattr(data,field)[:,j],float)
             known=np.isfinite(scores)
             if field=="icing_score":
@@ -240,16 +246,19 @@ def _diagnostic_nodes(ax,data,indices,h,top):
             selected=select_label_indices(z,np.flatnonzero(valid&(~known|(scores>0))),top=top,
                         axis_inches=axis_inches,font=11.8,priority=np.where(known,scores,4))
             for i in np.flatnonzero(valid):
-                if not known[i]:
-                    ax.scatter(x+lane,z[i],s=17,marker="x",color="#7B8993",zorder=3)
+                state=signal_display_state(scores[i],known[i])
+                if state=="zero":
+                    continue
+                if state=="unknown":
+                    ax.scatter(x+lane,z[i],s=18,marker="x",color=MUTED,zorder=3)
                     if i in selected:
                         ax.text(x+lane,z[i],"?",ha="center",va=_align(z[i],top),fontsize=11.8,color="#596B79",clip_on=True,zorder=4)
                     continue
                 grade=max(0,min(3,int(scores[i])))
-                ax.scatter(x+lane,z[i],s=25 if grade else 9,marker="s" if field=="icing_score" else "o",
+                ax.scatter(x+lane,z[i],s=30,marker="s" if field=="icing_score" else "o",
                            fc=palette[grade],ec=palette[max(1,grade)],lw=.65,zorder=3)
                 if grade and i in selected:
-                    ax.text(x+lane,z[i],str(grade),ha="center",va=_align(z[i],top),fontsize=12,
+                    ax.text(x+lane,z[i],str(grade),ha="center",va=_align(z[i],top),fontsize=11.8,
                             color="white" if grade==3 else INK,weight="bold",clip_on=True,zorder=4,
                             bbox={"boxstyle":"round,pad=.11","fc":palette[grade],"ec":"none"})
 
@@ -257,9 +266,9 @@ def _diagnostic_nodes(ax,data,indices,h,top):
 def _surface_table(ax,data,indices,h):
     from matplotlib.patches import Rectangle
     ax.set_axis_off();ax.set_xlim(-.5,len(indices)-.5);ax.set_ylim(0,6.1)
-    ax.set_title("Приземные поля и сводка",loc="left",fontsize=14.5,weight="bold",color=INK,pad=3)
-    for row,name in enumerate(("км","UTC¹","Явл.","VIS км","ВНГО м","R²")):
-        ax.text(-.58,5.55-row,name,ha="right",va="center",fontsize=10.8,color=INK,clip_on=False)
+    ax.set_title("Условия у поверхности",loc="left",fontsize=15,weight="bold",color=INK,pad=5)
+    for row,name in enumerate(("км","UTC","Явл.","VIS, км","ВНГО, м","R")):
+        ax.text(-.58,5.55-row,name,ha="right",va="center",fontsize=11.1,color=INK,clip_on=False)
     for x,j in enumerate(indices):
         p=data.waypoints[j];s=p.surface;c=surface_ceiling(s)
         ceiling="нет" if c.status=="absent" else "?" if c.agl_m is None else f"{c.agl_m:.0f}"
@@ -271,10 +280,11 @@ def _surface_table(ax,data,indices,h):
               vt,ceiling,f"R{grade}"+("" if have else "*"))
         for row,label in enumerate(vals):
             y=5.55-row
-            bg=RISK[grade] if row==5 else "#EAF0F4" if row%2==0 else "white"
+            bg=(RISK[grade] if row==5 else visibility_tint(vis) if row==3 else
+                ceiling_tint(c.agl_m,c.status) if row==4 else "#EDF2F6" if row==0 else "#FFFFFF")
             ax.add_patch(Rectangle((x-.48,y-.46),.96,.92,fc=bg,ec="none"))
-            ax.text(x,y,label,ha="center",va="center",fontsize=11.5 if row!=1 else 10.8,
-                    weight="bold" if row in (0,5) else "normal",color=INK,clip_on=True)
+            ax.text(x,y,label,ha="center",va="center",fontsize=12.2 if row!=1 else 10.8,
+                    weight="bold" if row in (0,3,4,5) else "normal",color=INK,clip_on=True)
 
 
 def _header(fig,data,top,page,page_count,kind):
@@ -284,6 +294,12 @@ def _header(fig,data,top,page,page_count,kind):
     fig.text(.045,.946,route_title,fontsize=min(19,720/max(1,len(route_title))),weight="bold",color=INK,va="top")
     fig.text(.045,.905,f"GFS {data.run.date} {data.run.cycle}Z · +{data.departure_lead} ч · {data.total_distance_km:.0f} км",fontsize=11.5,color=INK,va="top")
     fig.text(.045,.878,f"0–{top/1000:g} км над рельефом модели (ΔZg) · {len(data.waypoints)} точек",fontsize=12,weight="bold",color=INK,va="top")
+
+
+def _diagnostic_legend(ax):
+    for x,label,color in ((.52,"◆ Обл.","#64849A"),(.72,"■ Лёд","#185795"),(.91,"● CAT","#AB4E13")):
+        ax.text(x,1.025,label,transform=ax.transAxes,ha="center",va="bottom",
+                fontsize=10.7,color=color,weight="bold",clip_on=False)
 
 
 def render_route_page(data,indices,*,kind="core",top=ROUTE_DOMAIN_TOP_GPM,page=1,page_count=1):
@@ -298,34 +314,32 @@ def render_route_page(data,indices,*,kind="core",top=ROUTE_DOMAIN_TOP_GPM,page=1
     import matplotlib.pyplot as plt
     apply_meteo_rcparams(plt)
     h=route_native_heights(data);core=kind=="core"
-    fig=plt.figure(figsize=(WIDTH,12.5 if core else 9.4),dpi=200,facecolor="#F4F7F9")
+    fig=plt.figure(figsize=(WIDTH,11.9 if core else 8.9),dpi=200,facecolor=PAPER)
     path=None
     try:
-        gs=fig.add_gridspec(3 if core else 2,1,left=.159,right=.973,top=.828,bottom=.117 if core else .10,
-                            hspace=.30 if core else .23,height_ratios=[4.4,3.4,1.9] if core else [1,1])
-        ax=fig.add_subplot(gs[0]);bx=fig.add_subplot(gs[1]);pro=data.mode=="pro"
+        gs=fig.add_gridspec(3 if core else 2,1,left=.172,right=.973,top=.842,bottom=.112 if core else .09,
+                            hspace=.30 if core else .24,height_ratios=[2.1,4.5,3.1] if core else [1,1])
+        ax=fig.add_subplot(gs[1 if core else 0]);bx=fig.add_subplot(gs[2 if core else 1]);pro=data.mode=="pro"
         _header(fig,data,top,page,page_count,kind)
         if core:
-            _axis(ax,data,indices,h,top,"Ветер, м/с")
+            _surface_table(fig.add_subplot(gs[0]),data,indices,h)
+            _axis(ax,data,indices,h,top,"Ветер, м/с",bottom=False)
             _node_labels(ax,data,indices,h,top,"wind",pro)
             draw_wind_scale(ax)
-            _axis(bx,data,indices,h,top,"Облака / лёд / сдвиг–CAT",bottom=False)
+            _axis(bx,data,indices,h,top,"Прокси · 0–3")
+            _diagnostic_legend(bx)
             _diagnostic_nodes(bx,data,indices,h,top)
-            _surface_table(fig.add_subplot(gs[2]),data,indices,h)
-            fig.text(.045,.101,"Север ↑ · стрелка: горизонтальный перенос (куда).",fontsize=10.5,color=INK)
-            fig.text(.045,.082,"Цвет и число — м/с; длина стрелки постоянна."+(" dd° — откуда." if pro else ""),fontsize=10.0,color=INK)
-            fig.text(.045,.063,"○ — штиль; ?/— — н/д; серое — нет покрытия.",fontsize=10.2,color=INK)
-            fig.text(.045,.044,"◆ облачный прокси  ■ лёд  ● CAT (0–3); · — 0.",fontsize=10.3,color=INK)
-            fig.text(.045,.025,"¹ День/час UTC, срок GFS ≈ ETA.  ² R: 0–4 км + поверхность.",fontsize=10,color=INK)
-            fig.text(.045,.008,"GFS data · ICE/CAT — прокси; R* — нет вертикальных узлов.",fontsize=9.7,color=INK)
+            fig.text(.045,.078,"Север ↑ · стрелка: куда"+("; dd° — откуда." if pro else ".")+" Длина постоянна.",fontsize=10.8,color=INK)
+            fig.text(.045,.055,"Пусто — 0 на узлах; серое — нет покрытия; ?/— — н/д.",fontsize=10.6,color=INK)
+            fig.text(.045,.032,"○ штиль · UTC ≈ ETA · R: 0–4 км + поверхность.",fontsize=10.6,color=INK)
+            fig.text(.045,.009,"GFS data · R* — нет вертикальных узлов.",fontsize=10.4,color=MUTED)
         else:
-            _axis(ax,data,indices,h,top,"Температура / Td, °C")
+            _axis(ax,data,indices,h,top,"Температура / Td, °C",bottom=False)
             _node_labels(ax,data,indices,h,top,"temp",True)
-            _axis(bx,data,indices,h,top,"Относительная влажность, %")
+            _axis(bx,data,indices,h,top,"Влажность RH, %")
             _node_labels(bx,data,indices,h,top,"rh",True)
-            fig.text(.045,.065,"Ось X: км от начала; высота — относительно модели.",fontsize=10.5,color=INK)
-            fig.text(.045,.039,"Числа — нативные узлы; цвет — между соседними узлами.",fontsize=10.5,color=INK)
-            fig.text(.045,.013,"GFS data · RH не равна облачной доле.",fontsize=10.5,color=INK)
+            fig.text(.045,.048,"X — км · числа на нативных узлах · серое — нет покрытия.",fontsize=10.4,color=INK)
+            fig.text(.045,.016,"GFS data · RH не равна облачной доле.",fontsize=10.4,color=MUTED)
         path=_tmp(".png");fig.savefig(path,dpi=200,facecolor=fig.get_facecolor())
         return path
     except Exception:

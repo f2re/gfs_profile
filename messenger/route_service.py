@@ -209,7 +209,7 @@ def build_route_product_result(
             "distance_km": distance, "duration_hours": duration, "point_count": len(specs),
             "origin": route_recipe_params(origin, destination, params)["origin"],
             "destination": route_recipe_params(origin, destination, params)["destination"],
-            "render_version": "route_native_mobile_v2", "vertical_domain_gpm": [0, 4000],
+            "render_version": "route_native_mobile_v3", "vertical_domain_gpm": [0, 4000],
             "render_attachments": len(route_outputs),
         }
         terrain = route_terrain_metadata(data)

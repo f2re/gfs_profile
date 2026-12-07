@@ -237,6 +237,8 @@ def build_cloudgram_product_result(
             "grid_lon": float(data.grid_lon),
             "max_hazard": max_hazard,
             "missing_fields": list(data.missing_fields),
+            "precip_interval_hours": [getattr(cell,"precip_interval_hours",None) for cell in data.cells],
+            "render_version": "cloudgram_mobile_v1" if 1 <= len(data.cells) <= 6 else "cloudgram_wide",
         }
         return CommonProductResult(
             product="cloudgram",
