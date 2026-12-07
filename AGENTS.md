@@ -223,6 +223,7 @@ Gateway-фича готова, если один и тот же use-case раб�
 После фактической установки комплекта v1 читать
 `docs/agents/gfs-team/CONSTITUTION.md`, `SYSTEM.md`, `ONTOLOGY.md` и
 `contracts/WORKFLOW.md` в этом каталоге. Не подменять реальные agent receipts
-самоотчётом одного контекста. До установки статус blocked; существующая
-специализация Messenger Gateway Agent сохраняется. Перед критическими
+самоотчётом одного контекста. Комплект v1 установлен; до получения native
+receipts независимая проверка остаётся blocked. Существующая специализация
+Messenger Gateway Agent сохраняется. Очередь: `docs/agent-work/QUEUE.md`. Перед критическими
 изменениями независимая проверка и owner gate обязательны.

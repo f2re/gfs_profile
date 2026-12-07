@@ -11,9 +11,9 @@ Archive SHA-256: 57d3cc8b94879272b1db70ac53629155cbd7e211a934a1871338a4b1204429d
 Original manifest, validate.py and all five test_package.py tests passed in an isolated environment. 56 exact overlay files; five roles, eight skills, 14 requirements, 16 designed cases. Contract SHA-256: c67a31e8feeb8a2a487e6d81b189356fee23f1f333b619b50040b5f5285ee0cb.
 The 16 cases are not executed agent evaluations.
 
-The original installer restricts installation to telegram-bot. To preserve the original package and feature-branch isolation, tools/install_gfs_team.py accepts only this new branch and the reviewed archive hash. It is dry-run by default, refuses conflicts, and adds only missing files. Local synthetic checks: dry-run, conflict/no writes, byte-identical 56 files, idempotence, wrong branch, wrong archive hash, symlink guard (7/7). The real branch overlay itself is pending: the local archive has no byte-transfer path into the GitHub connector. Do not mark it installed until all files are committed and the manifest is verified. No native agent executable or isolated coding-agent runner was available; no agent receipts, independent review, live GRIB, project unit/smoke or production verification.
+The original installer restricts installation to telegram-bot. To preserve the original package and feature-branch isolation, tools/install_gfs_team.py accepts only this new branch and the reviewed archive hash. It is dry-run by default, refuses conflicts, and adds only missing files. Local synthetic checks: dry-run, conflict/no writes, byte-identical 56 files, idempotence, wrong branch, wrong archive hash, symlink guard (7/7). The original 56-file overlay is now installed in c5a1254b9dcd81035078df51415d1d59d9fb471b. Every blob SHA was compared with the original archive before publishing. The installer is retained for recovery/verification. No native agent executable or isolated coding-agent runner was available; no agent receipts, independent review, live GRIB, project unit/smoke or production verification.
 
-Install from a clean local clone after fetching the branch:
+To verify or recover the already installed overlay from a clean local clone:
 
     git fetch origin
     git switch feat/agent-product-rework
@@ -56,7 +56,7 @@ Product flow: location/region/route -> product -> single lead or time range and 
 
 ## Delegation queue and release gate
 
-PILOT-001: read-only cloudCeiling task, see docs/agent-work/PILOT-001/task.json. Agent statuses blocked pending native runtime and installed package; the above findings are a single-context audit. Proposed initial budget 3 active contexts, 2 repair rounds, 45 minutes, not a claim of execution.
+PILOT-001: read-only cloudCeiling task, see docs/agent-work/PILOT-001/task.json. Agent statuses blocked pending native runtime (package installed); the above findings are a single-context audit. Proposed initial budget 3 active contexts, 2 repair rounds, 45 minutes, not a claim of execution.
 
 P0.1 chief-architect: scope, baseline, authority, trace and acceptance gates.
 P0.2 meteorology-researcher: GRIB source/levels/units, method passports for ceiling and icing; synthetic oracle.
@@ -65,4 +65,8 @@ P0.4 visualization-architect: mobile/pro render contract, absent/unknown distinc
 P0.5 independent-verifier: separate context, closed rubric, raw evidence; no release for critical fail/unverified.
 Then migrate one product at a time: cloudgram/route semantics -> shared icing primitives -> profiles/time-height -> maps/meteogram -> monitoring/provider capabilities. Do not rewrite all modules at once or add infrastructure to the running bot.
 
-Acceptance: original 16 cases (typical/boundary/failure), requirement matrix R01–R14, same snapshot and receipt; full unittest; two gfs_core live commands at Krasnodar +24 and Moscow +384; route/cloudgram/icing smoke; Telegram/MAX/VK and web/API parity, existing menu and commands; visual PNG review; runtime CPU/RAM and cache; separate independent verdict. Critical method/architecture changes require owner decision. No merge into main or deployment by this work. 
+Acceptance: original 16 cases (typical/boundary/failure), requirement matrix R01–R14, same snapshot and receipt; full unittest; two gfs_core live commands at Krasnodar +24 and Moscow +384; route/cloudgram/icing smoke; Telegram/MAX/VK and web/API parity, existing menu and commands; visual PNG review; runtime CPU/RAM and cache; separate independent verdict. Critical method/architecture changes require owner decision. No merge into main or deployment by this work.
+
+## Follow-up 2026-12-07
+
+See [PILOT-001 report](agent-work/PILOT-001/REPORT.md) for confirmed source and trace findings. Candidate fixes 4912b249 and ed655978 preserve explicit ceiling quality and resolve the common route builder/renderer on every transport. Five isolated ceiling contract tests passed; no full project test, live GRIB, native agent run or release is claimed. [PILOT-002](agent-work/PILOT-002/task.json) is the acceptance task, [PILOT-003](agent-work/PILOT-003/task.json) the subsequent icing-method audit. [Role queue](agent-work/QUEUE.md) is not a run receipt.
