@@ -1,0 +1,57 @@
+{
+  "task_id": "PILOT-008",
+  "objective": "Make wind direction and speed immediately readable on 390px route and time-height products without changing objective data or risk",
+  "baseline_ref": "ffe9c6b028204dd28d10189c6d927351e3286367",
+  "requirements": [
+    "R04",
+    "R06",
+    "R07",
+    "R08",
+    "R09",
+    "R11",
+    "R12",
+    "R14"
+  ],
+  "input_versions": {
+    "repo": "f2re/gfs_profile",
+    "baseline": "ffe9c6b028204dd28d10189c6d927351e3286367",
+    "prior_live_run": "47870705994",
+    "source_research": [
+      "01a251b4-c467-703a-9d07-ce84ebe3f8fc",
+      "01a251b4-c467-77c5-88db-39b323293625"
+    ]
+  },
+  "risk": "standard",
+  "scope": [
+    "architect: select and integrate common visual primitive",
+    "researcher: public source wind semantics",
+    "visual reviewer: compare 3 mobile concepts",
+    "engineer: wind_visual.py, route_profile_mobile.py, windgram_plot.py, time_height_sample.py, tests",
+    "independent-verifier: review code and actual mobile images in separate context"
+  ],
+  "constraints": [
+    "no meteorological method changes",
+    "same source values and native grid; no invented calm/unknown",
+    "fixed screen-space vector not vertical velocity",
+    "no production deploy; independent verification remains required for accumulated critical candidate"
+  ],
+  "expected_artifacts": [
+    "real source receipts",
+    "three actual-CSV visual concepts",
+    "common wind renderer and regression tests",
+    "real PNG/CSV, phone previews, same-mode CSV",
+    "technical and independent verdict or blockers"
+  ],
+  "budget": {
+    "max_active_agents": 3,
+    "max_repair_rounds": 2,
+    "time_minutes": 45
+  },
+  "owner_gate": false,
+  "allowed_tools": [
+    "Git checkout or GitHub API fallback",
+    "public primary-source research",
+    "unit and live CI tests",
+    "native independent agent when available"
+  ]
+}

@@ -1,0 +1,55 @@
+{
+  "task_id": "PILOT-004",
+  "objective": "Compare information concepts on real GFS products; validate display-only corrections and a research-only low-altitude profile before any new bot UX",
+  "baseline_ref": "0c4a8e79148177676079c66739d76edd0c701d35",
+  "requirements": [
+    "R04",
+    "R06",
+    "R07",
+    "R08",
+    "R09",
+    "R11",
+    "R12",
+    "R14"
+  ],
+  "input_versions": {
+    "repo": "f2re/gfs_profile",
+    "previous_live_run": "47751787636",
+    "previous_full_ci": "47751787466",
+    "previous_sample_head": "aa1707014b2dac5a175f5a08e407215e139ca20f",
+    "display_candidate": "0c4a8e79148177676079c66739d76edd0c701d35",
+    "contract_sha256": "c67a31e8feeb8a2a487e6d81b189356fee23f1f333b619b50040b5f5285ee0cb"
+  },
+  "risk": "critical",
+  "scope": [
+    "visualization-architect: compare overview, corrected overview, low-altitude concept; no scientific changes",
+    "software-engineer: low_altitude_sample.py, tests/test_low_altitude_sample.py, product_live_samples.py only; candidate is acceptance-only",
+    "meteorology-researcher: read-only verify native surface HGT/PRES and pressure/geopotential masking, unresolved 19997 m ceiling packing",
+    "independent-verifier: separate context, compare exact receipts and fail/unverified against requirements"
+  ],
+  "constraints": [
+    "no go/no-go, no real sends, no deployment",
+    "no arbitrary ceiling tolerance, no change to icing thresholds",
+    "low-altitude coordinates are geopotential-height difference relative to model terrain, not geometric clearance",
+    "no filling missing surface winds; no extrapolation; no promotion to runtime without independent acceptance",
+    "one writer per file; no fabricated receipts"
+  ],
+  "expected_artifacts": [
+    "three information concepts with original and candidate PNGs",
+    "sample of actual GFS native levels above model terrain + CSV and metadata",
+    "regression tests and unchanged scientific thresholds",
+    "independent acceptance or explicit blockers"
+  ],
+  "budget": {
+    "max_active_agents": 3,
+    "max_repair_rounds": 2,
+    "time_minutes": 45
+  },
+  "owner_gate": true,
+  "allowed_tools": [
+    "read-only Git",
+    "official sources",
+    "unit and live CI tests",
+    "native agent runtime when available"
+  ]
+}

@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from gfs_core import GfsRun, latest_available_run_for_lead, validate_lead
+from forecast_presentation import forecast_run_label, forecast_valid_label, lead_range_label
 
 from .contracts import CommonProductResult, ProductAttachment, ProgressEvent
 
@@ -101,13 +102,17 @@ def _progress_adapter(callback: Callable[[ProgressEvent], None] | None):
 def format_aero_summary(result: Any, point: Any) -> str:
     requested_lat = float(getattr(result, "requested_lat", getattr(point, "lat", 0.0)))
     requested_lon = float(getattr(result, "requested_lon", getattr(point, "lon", 0.0)))
+    terrain = getattr(result, "terrain", None)
+    terrain_note = (f"Рельеф модели: {terrain.surface.zg_gpm:.0f} гп.м · давление у земли {terrain.surface.pressure_hpa:.1f} гПа\n" if terrain is not None else "")
     return (
         "🧾 GFS 0.25 · аэрологическая диаграмма\n"
-        f"Run {result.run.date} {result.run.cycle}Z · +{int(result.lead_hour)} ч · "
-        f"valid {result.valid_time_utc:%d.%m %H:%M UTC}\n"
+        f"{forecast_run_label(result.run)}\n"
+        f"{forecast_valid_label(result.valid_time_utc)} · {lead_range_label(result.lead_hour)}\n"
         f"📍 {getattr(point, 'label', 'точка')} · {requested_lat:.4f}, {requested_lon:.4f}\n"
-        f"GFS grid: {float(result.grid_lat):.3f}, {float(result.grid_lon):.3f}\n"
-        "Skew-T log-P · годограф · Zg MSL\n"
+        f"Узел GFS: {float(result.grid_lat):.3f}, {float(result.grid_lon):.3f}\n"
+        f"{terrain_note}"
+        "Skew-T: температура и точка росы по давлению; годограф — ветер по высоте.\n"
+        "Высота — геопотенциальная, над уровнем моря.\n"
         "GFS data"
     )
 
@@ -149,6 +154,7 @@ def build_aero_product_result(
             float(point.lon),
             AERO_DIAGRAM_TYPE,
             progress_callback=_progress_adapter(progress_callback),
+            location_name=getattr(point, "label", ""),
         )
         png_path = Path(raw_png)
         summary = format_aero_summary(profile, point)
@@ -168,6 +174,7 @@ def build_aero_product_result(
             "grid_lon": float(profile.grid_lon),
             "rows": int(len(profile.dataframe)),
             "icing_cat_are_model_proxies": True,
+            **({"terrain": profile.terrain.metadata()} if getattr(profile, "terrain", None) is not None else {}),
         }
         return CommonProductResult(
             product="aero",
@@ -178,8 +185,8 @@ def build_aero_product_result(
                     path=png_path,
                     filename=png_path.name,
                     caption=(
-                        f"PNG · AERO · GFS {selected_run.date} {selected_run.cycle}Z · "
-                        f"+{lead_hour} ч · Skew-T"
+                        f"Аэрограмма · Skew-T\n{forecast_run_label(selected_run)}\n"
+                        f"{forecast_valid_label(profile.valid_time_utc)} · +{lead_hour} ч"
                     ),
                     mime_type="image/png",
                 )

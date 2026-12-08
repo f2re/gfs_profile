@@ -5,7 +5,9 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from cloudgram_product import CloudgramCell, CloudgramData, _is_no_ceiling_value
+from ceiling_status import surface_ceiling
+from forecast_presentation import surface_phenomenon_label
+from cloudgram_product import CloudgramCell, CloudgramData
 from plot_style import (
     METEO,
     PRECIP_TYPE_COLORS,
@@ -28,11 +30,11 @@ class CloudgramRow:
 
 
 PRO_ROWS = (
-    CloudgramRow("cloud_layers", "Облачность", "H/M/L + общ.%"),
+    CloudgramRow("cloud_layers", "Облачность", "верх/сред/низ + всего, %"),
     CloudgramRow("precip", "Осадки", "мм"),
     CloudgramRow("phen", "Явления", ""),
     CloudgramRow("vis", "Видимость", "км"),
-    CloudgramRow("ceiling", "ВНГО", "м"),
+    CloudgramRow("ceiling", "Потолок облаков", "м над землёй"),
     CloudgramRow("cb", "Грозовой\nриск", "0–3"),
     CloudgramRow("hazard", "Опасность", "0–4"),
 )
@@ -74,12 +76,6 @@ def _precip_text(value: float | None) -> str:
 def _ceiling_text(value: float | None) -> str:
     if value is None:
         return "—"
-    if value >= 20000:
-        return ">20к"
-    if value >= 10000:
-        return ">10к"
-    if value >= 1000:
-        return f"{value / 1000:.1f}к"
     return f"{value:.0f}"
 
 
@@ -87,7 +83,7 @@ def _vis_text(value: float | None) -> str:
     if value is None:
         return "—"
     if value >= 10:
-        return ">10"
+        return "≥10"
     if value >= 3:
         return f"{value:.0f}"
     return f"{value:.1f}"
@@ -292,20 +288,22 @@ def _pro_cell(row: CloudgramRow, cell: CloudgramCell):
         return cmap(norm(value)), _precip_text(value), value_text_color(value, param="precip")
 
     if row.key == "phen":
-        text = cell.phenomena or "—"
-        return PRECIP_TYPE_COLORS.get(text, "#F8FAFC"), text, METEO.axis_text
+        code = cell.phenomena or "—"
+        return PRECIP_TYPE_COLORS.get(code, "#F8FAFC"), surface_phenomenon_label(cell, compact=True), METEO.axis_text
 
     if row.key == "vis":
         value = cell.visibility_km
         if value is None:
             return "#E6EBF1", "—", METEO.axis_text
-        return _binned_color(value, VIS_BOUNDS, VIS_COLORS), _vis_text(value), value_text_color(value, param="visibility")
+        background, foreground = _visibility_colors(value)
+        return background, _vis_text(value), foreground
 
     if row.key == "ceiling":
-        value = cell.ceiling_m
+        ceiling = surface_ceiling(cell)
+        value = ceiling.agl_m
         cmap, norm = ceiling_cmap_and_norm()
         if value is None:
-            if _is_no_ceiling_value(cell.ceiling_msl_gpm):
+            if ceiling.status == "absent":
                 return "#FFFFFF", "нет", METEO.axis_text
             return "#E6EBF1", "—", METEO.axis_text
         return cmap(norm(value)), _ceiling_text(value), value_text_color(value, param="ceiling")
@@ -364,11 +362,26 @@ def _simple_storm(cell: CloudgramCell) -> tuple[str, str, str]:
     return "#DC2626", "icon:storm_3", "#FFFFFF"
 
 
+def _visibility_colors(value: float) -> tuple[str, str]:
+    """Contrast follows the rendered background, not an unrelated risk scale."""
+    from matplotlib.colors import to_rgb
+
+    background = _binned_color(value, VIS_BOUNDS, VIS_COLORS)
+    rgb = to_rgb(background)
+    linear = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in rgb]
+    luminance = sum(c * w for c, w in zip(linear, (0.2126, 0.7152, 0.0722)))
+    # Pick black or white with the greater WCAG contrast ratio.
+    dark = (luminance + 0.05) / 0.05
+    light = 1.05 / (luminance + 0.05)
+    return background, "#FFFFFF" if light >= dark else "#000000"
+
+
 def _simple_visibility(cell: CloudgramCell) -> tuple[str, str, str]:
     value = cell.visibility_km
     if value is None:
         return "#E6EBF1", "—", METEO.axis_text
-    return _binned_color(value, VIS_BOUNDS, VIS_COLORS), _vis_text(value), "#FFFFFF" if value < 3 else METEO.axis_text
+    background, foreground = _visibility_colors(value)
+    return background, _vis_text(value), foreground
 
 
 def _simple_hazard(cell: CloudgramCell) -> tuple[str, str, str]:
@@ -525,6 +538,6 @@ def _write_cloudgram_simple_png(data: CloudgramData) -> Path:
 
 
 def write_cloudgram_png(data: CloudgramData, mode: str = "pro") -> Path:
-    if mode == "simple":
-        return _write_cloudgram_simple_png(data)
-    return _write_cloudgram_pro_png(data)
+    # Both entrypoints use the audited common renderer; lazy import avoids a cycle.
+    from cloudgram_render import write_cloudgram_png as render
+    return render(data, mode=mode)

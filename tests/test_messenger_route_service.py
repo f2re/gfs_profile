@@ -8,6 +8,7 @@ from unittest.mock import patch
 from geocode import GeoPoint
 from gfs_core import GfsRun
 from messenger.profile_service import cleanup_product_result
+from messenger.contracts import ProductAttachment
 from messenger.route_service import build_route_product_result, parse_route_input, route_plan
 
 
@@ -36,11 +37,11 @@ class RouteServiceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             png = Path(tmp) / "route.png"; csv = Path(tmp) / "route.csv"
             def selector(lead): selected.append(lead); return run
-            def write_png(data): png.write_bytes(b"png"); return png
+            def write_png(data): png.write_bytes(b"png"); return [ProductAttachment("image",png,png.name,"page","image/png")]
             def write_csv(data): csv.write_text("x", encoding="utf-8"); return csv
             with (
                 patch("messenger.route_service.build_route_profile_data", return_value=fake_data),
-                patch("messenger.route_service.write_route_profile_png", side_effect=write_png),
+                patch("messenger.route_service.write_route_outputs", side_effect=write_png),
                 patch("messenger.route_service.write_route_csv", side_effect=write_csv),
                 patch("messenger.route_service.route_summary", return_value="ROUTE SUMMARY"),
             ):

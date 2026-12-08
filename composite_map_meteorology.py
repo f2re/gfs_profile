@@ -154,6 +154,10 @@ def _phenomenon_grid(
             return default
         return np.asarray(values)[row, col]
 
+    def phase_flag(values, row, col):
+        value = value_at(values, row, col)
+        return value is not None and np.isfinite(float(value)) and float(value) > 0.5
+
     for row, col in np.ndindex(shape):
         rate = value_at(precip_rate_mmh, row, col)
         rate_value = None if rate is None or not np.isfinite(float(rate)) else float(rate)
@@ -162,10 +166,10 @@ def _phenomenon_grid(
         score = value_at(convective_score, row, col, 0.0)
         score_value = int(round(float(score))) if score is not None and np.isfinite(float(score)) else 0
         phase = precipitation_code(
-            bool(value_at(rain, row, col, False)),
-            bool(value_at(snow, row, col, False)),
-            bool(value_at(freezing, row, col, False)),
-            bool(value_at(ice_pellets, row, col, False)),
+            phase_flag(rain, row, col),
+            phase_flag(snow, row, col),
+            phase_flag(freezing, row, col),
+            phase_flag(ice_pellets, row, col),
         )
         codes[row, col] = instant_weather_code(
             rate_value,

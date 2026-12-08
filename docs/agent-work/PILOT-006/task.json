@@ -1,0 +1,56 @@
+{
+  "task_id": "PILOT-006",
+  "objective": "Read-only research and independent acceptance of common cloud/liquid-water diagnostics before any SFIP/Godske/profile/route method change.",
+  "baseline_ref": "c900ca9e39a9de3ee8b042b09b483f73e2c34980",
+  "requirements": [
+    "R01",
+    "R02",
+    "R03",
+    "R04",
+    "R05",
+    "R06",
+    "R07",
+    "R09",
+    "R11",
+    "R12",
+    "R14"
+  ],
+  "input_versions": {
+    "repo": "f2re/gfs_profile",
+    "terrain_candidate": "c900ca9e39a9de3ee8b042b09b483f73e2c34980",
+    "source_research": "01a25111-5605-711d-bf54-b10dd7520610",
+    "contract_sha256": "c67a31e8feeb8a2a487e6d81b189356fee23f1f333b619b50040b5f5285ee0cb"
+  },
+  "risk": "critical",
+  "scope": [
+    "researcher: official GFS GRIB inventory, Morcrette et al. 2019 DOI:10.1175/WAF-D-18-0177.1, independent source on Godske; verify exact units and membership weights",
+    "architect: shared typed primitives and source-specific provenance; one scientific method per named product",
+    "engineer: propose tests and implementation only after acceptance; CLWMR/TCDC/RWMR/ICMR/SPFH/T/VVEL and terrain",
+    "visualization: separate cloud liquid, cold rain, Godske overlap, SFIP index from calibrated probability",
+    "verifier: blind analytic oracles, same point/level/run across all products"
+  ],
+  "constraints": [
+    "no method or threshold edits before accepted research/owner gate",
+    "no mixing of rain and cloud water; no silent RH-only replacement",
+    "unknown is not absence, no forecast-skill claims without observations",
+    "PILOT-005 independent scientific gate must precede critical deployment"
+  ],
+  "expected_artifacts": [
+    "versioned scientific passports with direct sources",
+    "same-level overlap and separate precipitation counterexamples",
+    "method/capability decision and scoped follow-up patch",
+    "independent source and numeric verdict"
+  ],
+  "budget": {
+    "max_active_agents": 3,
+    "max_repair_rounds": 2,
+    "time_minutes": 45
+  },
+  "owner_gate": true,
+  "allowed_tools": [
+    "public literature and NOAA primary sources",
+    "read-only Git",
+    "analytic fixtures and live subset",
+    "separate native verifier if available"
+  ]
+}

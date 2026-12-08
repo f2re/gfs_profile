@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Callable, NamedTuple
 
 from gfs_core import GfsProfileError, GfsRun, latest_available_run_for_lead
+from forecast_presentation import forecast_run_label, forecast_valid_range_label, lead_range_label, with_location_name
 from windgram_product import build_windgram_data, normalize_windgram_param, windgram_leads
 from windgram_plot import write_windgram_png
 
@@ -29,9 +30,9 @@ PARAM_RE = re.compile(
 
 PARAM_NAMES = {"wind": "ветер", "temp": "температура", "rh": "влажность"}
 PARAM_CAPTIONS = {
-    "wind": "цвет/число = скорость ветра, стрелка = направление",
-    "temp": "цвет/число = температура, стрелка = направление ветра",
-    "rh": "цвет/число = влажность, стрелка = направление ветра",
+    "wind": "Цвет и число — скорость ветра, м/с. Стрелка показывает, куда дует ветер.",
+    "temp": "Цвет и число — температура, °C. Стрелка показывает, куда дует ветер.",
+    "rh": "Цвет и число — влажность, %. Стрелка показывает, куда дует ветер.",
 }
 
 
@@ -134,20 +135,23 @@ def format_windgram_summary(data: Any, point: Any) -> str:
     valid_times = [cell.valid_time_utc for cell in data.cells if getattr(cell, "valid_time_utc", None) is not None]
     valid_line = ""
     if valid_times:
-        valid_line = f"valid {min(valid_times):%d.%m %H:%M} — {max(valid_times):%d.%m %H:%M UTC}\n"
+        valid_line = forecast_valid_range_label(min(valid_times), max(valid_times)) + "\n"
     speeds = [float(cell.wind_speed_ms) for cell in data.cells if getattr(cell, "wind_speed_ms", None) is not None]
     max_wind_line = f"Макс. ветер: {max(speeds):.1f} м/с\n" if speeds else ""
     top = min(int(value) for value in data.levels_hpa)
+    below = sum(getattr(cell, "level_status", None) == "below_ground" for cell in data.cells)
+    terrain_note = f"Под рельефом: {below} ячеек\n" if below else ""
     return (
         f"🟦 GFS 0.25 · срок × уровень · {PARAM_NAMES.get(data.param, data.param)}\n"
-        f"Run {data.run.date} {data.run.cycle}Z · UTC\n"
-        f"+{first_lead}…+{last_lead} ч · шаг {step} ч\n"
+        f"{forecast_run_label(data.run)}\n"
+        f"{lead_range_label(first_lead, last_lead, step=step)}\n"
         f"{valid_line}"
         f"📍 {getattr(point, 'label', 'точка')} · {float(data.requested_lat):.4f}, {float(data.requested_lon):.4f}\n"
-        f"GFS grid: {float(data.grid_lat):.3f}, {float(data.grid_lon):.3f}\n"
+        f"Узел GFS: {float(data.grid_lat):.3f}, {float(data.grid_lon):.3f}\n"
         f"Уровни: 1000…{top} гПа · {len(data.levels_hpa)}\n"
-        f"{max_wind_line}"
+        f"{max_wind_line}{terrain_note}"
         f"{PARAM_CAPTIONS.get(data.param, PARAM_CAPTIONS['wind'])}\n"
+        "Высоты — геопотенциальные, над уровнем моря; столбцы — сроки прогноза.\n"
         "GFS data"
     )
 
@@ -195,6 +199,7 @@ def build_windgram_product_result(
             param=selected_param,
             progress_callback=_progress_adapter(progress_callback),
         )
+        data = with_location_name(data, getattr(point, "label", None))
         if progress_callback:
             progress_callback(ProgressEvent(stage="plot_start", message="Строю PNG"))
         png_path = Path(write_windgram_png(data, param=selected_param))
@@ -220,6 +225,8 @@ def build_windgram_product_result(
             "grid_lon": float(data.grid_lon),
             "levels": len(data.levels_hpa),
             "max_wind_ms": max(speeds) if speeds else None,
+            "below_ground_cells": sum(getattr(cell, "level_status", None) == "below_ground" for cell in data.cells),
+            "unknown_level_cells": sum(getattr(cell, "level_status", None) == "unknown" for cell in data.cells),
         }
         return CommonProductResult(
             product="windgram",
@@ -230,9 +237,9 @@ def build_windgram_product_result(
                     path=png_path,
                     filename=png_path.name,
                     caption=(
-                        f"PNG · WINDGRAM · {PARAM_NAMES.get(selected_param, selected_param)} · "
-                        f"GFS {selected_run.date} {selected_run.cycle}Z · "
-                        f"+{data.leads[0]}…+{data.leads[-1]} ч · UTC"
+                        f"Уровни и сроки · {PARAM_NAMES.get(selected_param, selected_param)}\n"
+                        f"{forecast_run_label(selected_run)}\n"
+                        f"{lead_range_label(data.leads[0], data.leads[-1])}"
                     ),
                     mime_type="image/png",
                 )

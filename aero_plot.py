@@ -62,11 +62,13 @@ def _safe_suffix(result: ProfileResult, diagram_type: str = DEFAULT_AERO_DIAGRAM
 
 
 def _diagram_title(result: ProfileResult) -> tuple[str, str]:
-    title = f"{getattr(result, 'model_label', 'GFS 0.25')} · аэрологическая диаграмма Skew-T log-P"
+    from forecast_presentation import run_datetime
+    location = getattr(result, "location_name", "")
+    title = f"{location + ' · ' if location else ''}Аэрологическая диаграмма Skew-T log-P"
     subtitle = (
-        f"{result.run.date} {result.run.cycle}Z · +{result.lead_hour} ч · "
-        f"{result.valid_time_utc:%d.%m.%Y %H:%M UTC} · "
-        f"{result.requested_lat:.3f}, {result.requested_lon:.3f} → "
+        f"Прогноз на {result.valid_time_utc:%d.%m.%Y %H:%M UTC} · "
+        f"расчёт {getattr(result, 'model_label', 'GFS')} от {run_datetime(result.run):%d.%m %H:%M UTC} · +{result.lead_hour} ч\n"
+        f"Точка {result.requested_lat:.3f}, {result.requested_lon:.3f} → "
         f"узел модели {result.grid_lat:.3f}, {result.grid_lon:.3f}"
     )
     return title, subtitle
@@ -360,7 +362,7 @@ def _card(ax, x: float, y: float, w: float, h: float, title: str, value: str, no
     )
     ax.text(x + 0.018, y + h - 0.035, title, ha="left", va="top", fontsize=8.0, color=METEO.muted_text, fontweight="bold", clip_on=True)
     ax.text(x + 0.018, y + h * 0.51, value, ha="left", va="center", fontsize=12, color=METEO.axis_text, fontweight="bold", clip_on=True)
-    ax.text(x + 0.018, y + 0.022, fill(note, width=24), ha="left", va="bottom", fontsize=7.1, color=METEO.muted_text, linespacing=1.05, clip_on=True)
+    ax.text(x + 0.018, y + 0.014, fill(note, width=34), ha="left", va="bottom", fontsize=7.1, color=METEO.muted_text, linespacing=1.05, clip_on=True)
 
 
 def _plot_index_cards(ax, df, diag, layers) -> None:

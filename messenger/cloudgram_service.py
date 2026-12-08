@@ -20,6 +20,8 @@ from cloudgram_product import (
 )
 from cloudgram_render import write_cloudgram_png
 from gfs_core import GfsProfileError, GfsRun, latest_available_run_for_lead
+from forecast_presentation import forecast_run_label, forecast_valid_range_label, lead_range_label, with_location_name, missing_fields_label
+from route_data_quality import surface_data_quality
 
 from .contracts import CommonProductResult, ProductAttachment, ProgressEvent
 
@@ -32,7 +34,7 @@ MODE_RE = re.compile(r"\bmode=(?P<value>[\wа-яё-]+)\b", re.IGNORECASE)
 MODE_TITLES = {"pro": "Подробно", "simple": "Кратко"}
 MODE_DESCRIPTIONS = {
     "simple": "облака по ярусам, осадки/явления, гроза, видимость, опасность",
-    "pro": "облачность H/M/L, осадки, явления, видимость, ВНГО, грозовой риск, опасность",
+    "pro": "верхние, средние и нижние облака, осадки, явления, видимость и нижняя граница облаков",
 }
 
 
@@ -158,21 +160,28 @@ def _lead_step(data: CloudgramData) -> int:
 def format_cloudgram_summary(data: CloudgramData, point: Any, mode: str) -> str:
     selected_mode = normalize_cloudgram_mode(mode)
     max_hazard = max((int(cell.hazard_score) for cell in data.cells), default=0)
+    quality = [surface_data_quality(cell) for cell in data.cells]
+    incomplete = sum(not item["complete"] for item in quality)
+    risk_label_text = f"{max_hazard}/4" if any(item["available"] for item in quality) else "нет данных"
+    quality_note = (f"\nОценка неполная на {incomplete} из {len(data.cells)} сроков; балл по доступным полям." if incomplete else "")
     valid_times = [cell.valid_time_utc for cell in data.cells if getattr(cell, "valid_time_utc", None) is not None]
     valid_line = ""
     if valid_times:
-        valid_line = f"valid {min(valid_times):%d.%m %H:%M} — {max(valid_times):%d.%m %H:%M UTC}\n"
-    missing = f"\n⚠️ Нет полей GFS: {', '.join(data.missing_fields)}" if data.missing_fields else ""
+        valid_line = forecast_valid_range_label(min(valid_times), max(valid_times)) + "\n"
+    missing = f"\n⚠️ Нет полей GFS: {missing_fields_label(data.missing_fields)}" if data.missing_fields else ""
+    estimated = any(getattr(cell, "precip_source", "accumulation") == "instant_rate_estimate" for cell in data.cells)
+    estimate_note = " ≈ — оценка суммы: мгновенная интенсивность × заданные часы, накопление не получено." if estimated else ""
     return (
         f"☁️ GFS 0.25 · облака и явления · {MODE_TITLES[selected_mode]}\n"
-        f"Run {data.run.date} {data.run.cycle}Z · UTC\n"
-        f"+{data.leads[0]}…+{data.leads[-1]} ч · шаг {_lead_step(data)} ч\n"
+        f"{forecast_run_label(data.run)}\n"
+        f"{lead_range_label(data.leads[0], data.leads[-1], step=_lead_step(data))}\n"
         f"{valid_line}"
         f"📍 {getattr(point, 'label', 'точка')} · {float(data.requested_lat):.4f}, {float(data.requested_lon):.4f}\n"
-        f"GFS grid: {float(data.grid_lat):.3f}, {float(data.grid_lon):.3f}\n"
-        f"⚠️ Макс. опасность: {hazard_label(max_hazard)}\n"
-        f"{MODE_DESCRIPTIONS[selected_mode]}"
-        f"{missing}\n"
+        f"Узел GFS: {float(data.grid_lat):.3f}, {float(data.grid_lon):.3f}\n"
+        f"⚠️ Макс. диагностический балл: {risk_label_text}{quality_note}\n"
+        f"{MODE_DESCRIPTIONS[selected_mode]}\n"
+        "Осадки — за указанный на картинке интервал до срока. Явления оценены по осадкам за этот интервал и полям модели на срок."
+        f"{estimate_note}{missing}\n"
         "GFS data"
     )
 
@@ -213,6 +222,7 @@ def build_cloudgram_product_result(
             step=int(step),
             progress_callback=_progress_adapter(progress_callback),
         )
+        data = with_location_name(data, getattr(point, "label", None))
         if progress_callback:
             progress_callback(ProgressEvent(stage="plot_start", message="Строю PNG"))
         png_path = Path(write_cloudgram_png(data, mode=selected_mode))
@@ -236,7 +246,11 @@ def build_cloudgram_product_result(
             "grid_lat": float(data.grid_lat),
             "grid_lon": float(data.grid_lon),
             "max_hazard": max_hazard,
+            "risk_quality": [surface_data_quality(cell) for cell in data.cells],
             "missing_fields": list(data.missing_fields),
+            "precip_interval_hours": [getattr(cell,"precip_interval_hours",None) for cell in data.cells],
+            "precip_source": [getattr(cell,"precip_source","accumulation") for cell in data.cells],
+            "render_version": "cloudgram_mobile_ru_v2" if 1 <= len(data.cells) <= 6 else "cloudgram_wide_ru_v2",
         }
         return CommonProductResult(
             product="cloudgram",
@@ -247,9 +261,9 @@ def build_cloudgram_product_result(
                     path=png_path,
                     filename=png_path.name,
                     caption=(
-                        f"PNG · CLOUDGRAM · {MODE_TITLES[selected_mode]} · "
-                        f"GFS {selected_run.date} {selected_run.cycle}Z · "
-                        f"+{data.leads[0]}…+{data.leads[-1]} ч · UTC"
+                        f"Облака и явления · {MODE_TITLES[selected_mode]}\n"
+                        f"{forecast_run_label(selected_run)}\n"
+                        f"{lead_range_label(data.leads[0], data.leads[-1])}"
                     ),
                     mime_type="image/png",
                 )

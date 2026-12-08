@@ -64,7 +64,7 @@ class ProductReadabilityTests(unittest.TestCase):
         data = profile_fixture.FormatterTests()._result()
         figure = self._capture_figure(lambda: write_profile_png(data))
         renderer = figure.canvas.get_renderer()
-        summaries = [text for text in figure.texts if "Vmax" in text.get_text()]
+        summaries = [text for text in figure.texts if "Макс. ветер" in text.get_text()]
         self.assertEqual(len(summaries), 1)
         self.assertLess(summaries[0].get_window_extent(renderer).y1, figure.axes[-1].bbox.y0)
         wind_texts = [text.get_window_extent(renderer) for text in figure.axes[-1].texts]
