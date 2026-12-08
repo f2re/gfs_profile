@@ -61,7 +61,7 @@ class WindgramServiceTests(unittest.TestCase):
             self.assertEqual(result.metadata["lead_to"], 120)
             self.assertEqual(result.metadata["max_wind_ms"], 15.0)
             self.assertIn("Москва", result.summary)
-            self.assertIn("GFS grid", result.summary)
+            self.assertIn("Узел GFS", result.summary)
             self.assertIn("GFS data", result.summary)
             self.assertIn("run=20260905/00", result.repeat_command)
             self.assertTrue(any(event.stage == "run" for event in progress))

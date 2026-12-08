@@ -184,8 +184,8 @@ def recompute_objective_risk(data: Any) -> Any:
 def risk_signature(data: Any) -> tuple[Any, ...]:
     return (
         tuple(int(value) for value in np.asarray(data.point_risk, dtype=int).tolist()),
-        np.asarray(data.icing_score, dtype=np.int8).tobytes(),
-        np.asarray(data.turbulence_score, dtype=np.int8).tobytes(),
+        np.nan_to_num(data.icing_score, nan=-1).astype(np.int8).tobytes(),
+        np.nan_to_num(data.turbulence_score, nan=-1).astype(np.int8).tobytes(),
         np.asarray(data.cloud_mask, dtype=np.bool_).tobytes(),
         tuple(str(point.surface.phenomena) for point in data.waypoints),
         tuple(int(point.surface.cb_score) for point in data.waypoints),

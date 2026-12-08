@@ -15,35 +15,17 @@ import route_profile_plot as _legacy
 import route_profile_render_professional as _professional
 import route_profile_render_simple as _simple
 from route_profile import RouteProfileData
+from route_profile_mobile import has_native_terrain, render_route_page, render_route_overview, page_groups, write_route_product_attachments
 from route_profile_icons import draw_hazard_icon
 from route_profile_render_common import confirmed_thunder
 from route_profile_visual_style import PALETTE
 
-ROUTE_RENDER_FEATURES: dict[str, frozenset[str]] = {
-    "simple": frozenset(
-        {
-            "dense_display_grid",
-            "topology_preserving_smoothing",
-            "continuous_temperature_gradient",
-            "soft_cloud_masses",
-            "vector_pictograms",
-            "significant_hazard_fills",
-            "sparse_wind_markers",
-            "robust_segment_cards",
-        }
-    ),
-    "pro": frozenset(
-        {
-            "light_temperature_background",
-            "rh_80_90_contours",
-            "red_isotherms",
-            "wind_isotachs",
-            "wind_barbs",
-            "discrete_hazard_hatching",
-            "numeric_cards",
-            "robust_segment_cards",
-        }
-    ),
+_COMMON_FEATURES = frozenset({"native_height_domain_0_4000", "native_waypoint_columns", "portrait_pages",
+                              "separate_ice_cat_lanes", "surface_table", "coverage_gaps",
+                              "no_horizontal_smoothing", "full_route_pages", "screen_vector_arrows", "wind_speed_scale"})
+ROUTE_RENDER_FEATURES = {
+    "simple": _COMMON_FEATURES | {"wind_flow_arrows"},
+    "pro": _COMMON_FEATURES | {"wind_flow_arrows", "numeric_wind_from", "separate_thermodynamic_sheet", "temperature_dewpoint_pairs", "rh_values", "focus_0_2000"},
 }
 
 
@@ -100,6 +82,14 @@ def _draw_professional_surface_tags(ax, data: RouteProfileData) -> None:
 
 
 def write_route_profile_png(data: RouteProfileData) -> Path:
+    """Single-image compatibility API; full native delivery uses attachments."""
+    if has_native_terrain(data):
+        groups = page_groups(len(data.waypoints))
+        count = len(groups) * (3 if data.mode == "pro" else 1)
+        if len(groups) > 1:
+            return render_route_overview(data, count, archive_present=False)
+        return render_route_page(data, groups[0], page=1, page_count=1)
+    # Legacy fixtures without model terrain retain the pressure-coordinate view.
     if data.mode == "pro":
         return _professional.render_professional_route_profile(data)
     return _simple.render_simple_route_profile(data)

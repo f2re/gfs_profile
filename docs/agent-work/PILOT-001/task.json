@@ -1,0 +1,54 @@
+{
+  "task_id": "PILOT-001",
+  "objective": "Read-only audit of GFS cloudCeiling vertical semantics, code paths, missing vs no ceiling, and route/cloudgram displays; independent verification required.",
+  "baseline_ref": "6cb75c10cabd28b274edf8863668b176b2ba14e9",
+  "requirements": [
+    "R01",
+    "R02",
+    "R04",
+    "R06",
+    "R12",
+    "R14"
+  ],
+  "input_versions": {
+    "repo": "f2re/gfs_profile",
+    "git_tree": "b2c02ce6821eec459ce1835a46e4d26ebdb913b0",
+    "agent_spec": "1.0 designed",
+    "contract_sha256": "c67a31e8feeb8a2a487e6d81b189356fee23f1f333b619b50040b5f5285ee0cb",
+    "archive_sha256": "57d3cc8b94879272b1db70ac53629155cbd7e211a934a1871338a4b1204429dd",
+    "primary_source": "NCEP UPP v11.0.0 AVIATION.f calceiling; verify GFS operational GRIB metadata separately"
+  },
+  "risk": "critical",
+  "scope": [
+    "read-only: cloudgram_product.py, cloudgram_plot.py, cloudgram_render.py",
+    "read-only: route_profile.py, route_profile_contract.py, route_profile_vertical_policy.py, route_profile_card_policy.py, messenger/route_service.py",
+    "read-only: docs/METEOROLOGICAL_METHODS.md, docs/ROUTE_RISK_CONTRACT.md, relevant tests"
+  ],
+  "constraints": [
+    "no runtime changes or production messages during pilot",
+    "do not edit scientific thresholds",
+    "record actual model/tool receipts; no fabricated independent verification",
+    "one writer per file in any follow-up implementation",
+    "all three messengers plus web/API; no silent model substitution"
+  ],
+  "expected_artifacts": [
+    "method/source note with GRIB keys and independent AGL examples",
+    "active execution path trace including initialization/import order",
+    "visual semantics report for no-ceiling/unknown/0 m",
+    "independent handoff with pass/fail/unverified and evidence",
+    "scoped patch proposals only; separate task for implementation"
+  ],
+  "budget": {
+    "max_active_agents": 3,
+    "max_repair_rounds": 2,
+    "time_minutes": 45
+  },
+  "owner_gate": true,
+  "allowed_tools": [
+    "read-only Git",
+    "official source documentation",
+    "local synthetic tests",
+    "live read-only GFS subset if available",
+    "isolated agent contexts when available"
+  ]
+}

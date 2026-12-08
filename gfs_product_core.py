@@ -16,7 +16,7 @@ from gfs_core import (
     _release_download_lock,
     cache_key,
     clean_old_cache,
-    extract_profile_from_grib_file,
+    extract_terrain_screened_profile,
     forecast_file_exists,
     invalidate_grib_cache_file,
     snap_to_gfs_grid,
@@ -94,7 +94,7 @@ def build_profile_for_levels(
         progress_callback=progress_callback,
     )
     try:
-        df = extract_profile_from_grib_file(grib_path, progress_callback=progress_callback)
+        df, terrain = extract_terrain_screened_profile(grib_path, progress_callback=progress_callback)
     except GfsProfileError as exc:
         if "Ошибка чтения GRIB2" in str(exc):
             invalidate_grib_cache_file(grib_path)
@@ -113,4 +113,5 @@ def build_profile_for_levels(
         grid_lon=grid_lon,
         grib_path=grib_path,
         dataframe=df,
+        terrain=terrain,
     )

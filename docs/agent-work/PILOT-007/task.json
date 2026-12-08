@@ -1,0 +1,57 @@
+{
+  "task_id": "PILOT-007",
+  "objective": "Replace cluttered pressure-route products with phone-readable native height sheets; compare to Skew-T and time-height; preserve source and risk parity, independently review domain change.",
+  "baseline_ref": "413d0235cff4eb9ab6a6ee0e23da112b17e163a2",
+  "requirements": [
+    "R01",
+    "R02",
+    "R04",
+    "R06",
+    "R07",
+    "R08",
+    "R09",
+    "R11",
+    "R12",
+    "R14"
+  ],
+  "input_versions": {
+    "repo": "f2re/gfs_profile",
+    "previous_live_run": "47852374517",
+    "first_native_route_run": "47869489569",
+    "candidate": "5309607dc4bc32cbcd76cb96d589f8ca96e402bc",
+    "contract_sha256": "c67a31e8feeb8a2a487e6d81b189356fee23f1f333b619b50040b5f5285ee0cb"
+  },
+  "risk": "critical",
+  "scope": [
+    "chief-architect: coordinate domain and mode/transport parity",
+    "meteorology-researcher: public primary-source comparison of route/Skew-T/time-height, no threshold change",
+    "software-engineer: route_low_domain.py, route_profile.py/vertical_policy, shared service and tests",
+    "visualization-architect: route_profile_mobile.py, time_height_sample.py, rendering contract and mobile review",
+    "independent-verifier: separate blind numeric/visual/client review"
+  ],
+  "constraints": [
+    "0–4000 gpm above model surface, no geometric clearance; 0–2 is zoom, risk domain unchanged",
+    "do not mix pressure height, ETA and valid time; no source invention",
+    "same native CSV across simple/pro; no hidden loss of points; bounded delivery",
+    "no ICE/CAT or ceiling threshold changes; no forecast-skill or operational clearance claims",
+    "no production deployment until independent gate"
+  ],
+  "expected_artifacts": [
+    "domain and page contracts, regressions, native GFS PNGs/CSV",
+    "first and revised phone-width previews",
+    "time-height experimental sample; Skew-T comparison",
+    "actual research receipt; independent verdict or explicit blockers"
+  ],
+  "budget": {
+    "max_active_agents": 3,
+    "max_repair_rounds": 2,
+    "time_minutes": 45
+  },
+  "owner_gate": true,
+  "allowed_tools": [
+    "Git checkout or GitHub API fallback",
+    "public NOAA/AWC primary sources",
+    "GitHub Actions unit/live tests",
+    "separate native agent runtime if available"
+  ]
+}

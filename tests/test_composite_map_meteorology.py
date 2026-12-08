@@ -66,6 +66,12 @@ class CompositeMapMeteorologyTests(unittest.TestCase):
         codes = _phenomenon_grid(rate, false, false, false, false, np.asarray([[0.0]]), np.asarray([[10.0]]))
         self.assertEqual(codes[0, 0], "UP")
 
+    def test_missing_phase_flags_do_not_become_freezing_rain(self) -> None:
+        missing = np.full((1, 2), np.nan)
+        codes = _phenomenon_grid(np.ones((1, 2)), missing, missing, missing, missing,
+                                 np.zeros((1, 2)), np.full((1, 2), 10.0))
+        self.assertEqual(codes.tolist(), [["UP", "UP"]])
+
     def test_rain_symbol_threshold_matches_documented_rate_threshold(self) -> None:
         false = np.asarray([[False, False]])
         rain = np.asarray([[True, True]])

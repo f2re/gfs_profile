@@ -34,6 +34,13 @@ class RouteProfileRenderPngTests(unittest.TestCase):
                 cb_score=3 if storm else 0,
                 phenomena="TSRA" if storm else "—",
                 precip_mm=3.0 if storm else 0.0,
+                precip_interval_hours=3.0,
+                cape_jkg=1500.0 if storm else 0.0,
+                cin_jkg=-30.0,
+                conv_precip_mm=1.0 if storm else 0.0,
+                conv_precip_interval_hours=3.0,
+                conv_precip_rate_mmh=3.0 if storm else 0.0,
+                convective_cloud_pct=40.0 if storm else 0.0,
                 visibility_km=7.0 if storm else 20.0,
                 ceiling_m=800.0 if storm else 3500.0,
             )
@@ -41,12 +48,16 @@ class RouteProfileRenderPngTests(unittest.TestCase):
                 SimpleNamespace(
                     index=index,
                     distance_km=float(distance),
+                    elapsed_hours=float(distance) / 300.0,
                     lead_hour=6 + index,
                     valid_time_utc=datetime(2026, 7, 10, 6, tzinfo=timezone.utc) + timedelta(hours=index),
                     risk_score=int(risks[index]),
+                    risk_reasons=("тестовый профиль",),
                     surface=surface,
                     lat=55.0 + index * 0.03,
                     lon=37.0 + index * 0.08,
+                    grid_lat=55.0 + index * 0.03,
+                    grid_lon=37.0 + index * 0.08,
                 )
             )
         return RouteProfileData(

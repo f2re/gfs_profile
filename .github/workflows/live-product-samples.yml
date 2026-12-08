@@ -1,0 +1,47 @@
+name: live product samples
+
+on:
+  pull_request:
+    branches:
+      - telegram-bot
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  samples:
+    if: github.event_name == 'workflow_dispatch' || github.head_ref == 'feat/agent-product-rework'
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [point, time, hazards]
+    env:
+      MPLBACKEND: Agg
+      WEATHERNEXT3_ENABLED: '0'
+      GFS_REQUEST_TIMEOUT: '60'
+      METEOGRAM_HTTP_TIMEOUT: '60'
+      METEOGRAM_HTTP_RETRIES: '2'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+      - name: Install project dependencies
+        run: python -m pip install --quiet --prefer-binary -r requirements.txt
+      - name: Generate actual products
+        id: samples
+        run: |
+          mkdir -p product-samples
+          python product_live_samples.py --group ${{ matrix.group }} --output product-samples 2>&1 | tee product-samples/run.log
+        shell: bash
+      - name: Preserve actual products and receipts (including partial results)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-product-samples-${{ matrix.group }}
+          path: product-samples/
+          retention-days: 14
+          if-no-files-found: warn

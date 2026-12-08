@@ -19,11 +19,11 @@ def _height_at_pressure_log(frame, pressure_hpa: float | None) -> float | None:
 
 def _layerize_scores(frame, scores, kind: str, label: str, reason: str) -> list[dict[str, object]]:
     ordered = frame.sort_values("geopotential_height_m").reset_index(drop=True)
-    values = np.asarray(scores, dtype=int)
+    values = np.asarray(scores, dtype=float)
     layers: list[dict[str, object]] = []
     start: int | None = None
     for index, score in enumerate(values):
-        active = int(score) > 0
+        active = np.isfinite(score) and score > 0
         if active and start is None:
             start = index
         if start is not None and (not active or index == len(values) - 1):
@@ -59,8 +59,8 @@ def diagnose_layers(frame) -> list[dict[str, object]]:
     else:
         cloud_scores = np.asarray(cloud, dtype=bool).astype(int) * 2
 
-    icing_scores = np.asarray(ordered.get("icing_proxy_score", np.zeros(len(ordered))), dtype=int)
-    turbulence_scores = np.asarray(ordered.get("turbulence_proxy_score", np.zeros(len(ordered))), dtype=int)
+    icing_scores = np.asarray(ordered.get("icing_proxy_score", np.full(len(ordered), np.nan)), dtype=float)
+    turbulence_scores = np.asarray(ordered.get("turbulence_proxy_score", np.full(len(ordered), np.nan)), dtype=float)
     thetae_lapse = np.asarray(ordered.get("thetae_lapse_k_per_km", np.full(len(ordered), np.nan)), dtype=float)
     convective_scores = np.where(thetae_lapse <= -3.0, 2, 0)
 

@@ -3,11 +3,15 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
+import numpy as np
+
 from gfs_core import ProfileResult
 from plot_style import METEO, add_footer, apply_meteo_rcparams, style_axis
 
 PRESSURE_TICKS = (1000, 925, 850, 700, 500, 300, 200, 100)
 WIND_LEVELS = (1000, 925, 850, 700, 500, 300, 200)
+PLOT_PRESSURE_BOTTOM = 1050.0
+PLOT_PRESSURE_TOP = 100.0
 
 
 def _safe_suffix(result: ProfileResult) -> str:
@@ -21,13 +25,13 @@ def _height_km(row) -> float:
 
 def _setup_pressure_axis(axis, df) -> None:
     axis.set_yscale("log")
-    axis.set_ylim(1050, 100)
+    axis.set_ylim(PLOT_PRESSURE_BOTTOM, PLOT_PRESSURE_TOP)
     axis.set_yticks(PRESSURE_TICKS)
     labels = []
     for level in PRESSURE_TICKS:
         idx = (df["pressure_hpa"] - level).abs().idxmin()
         row = df.loc[idx]
-        if abs(float(row["pressure_hpa"]) - level) <= 35.0:
+        if abs(float(row["pressure_hpa"]) - level) <= 0.05:
             labels.append(f"{level} / {_height_km(row):.1f}")
         else:
             labels.append(str(level))
@@ -49,17 +53,41 @@ def _nearest_rows(df, levels: tuple[int, ...], tolerance_hpa: float = 35.0):
 def _profile_title(result: ProfileResult) -> str:
     data_label = "GFS data" if result.model_label.startswith("GFS") else f"{result.model_label} data"
     return (
-        f"Вертикальный профиль · {data_label}\n"
-        f"Цикл {result.run.date} {result.run.cycle}Z · +{result.lead_hour} ч · "
+        f"{result.location_name + ' · ' if result.location_name else ''}Вертикальный профиль · {result.model_label}\n"
+        f"Расчёт {result.run.run_datetime_utc:%d.%m.%Y %H:%M UTC} · +{result.lead_hour} ч от расчёта · "
         f"узел {result.grid_lat:.2f}, {result.grid_lon:.2f}"
     )
 
 
+def visible_profile(frame):
+    """Only plotted pressure levels may determine the displayed scales."""
+    pressure = frame["pressure_hpa"]
+    return frame.loc[
+        np.isfinite(pressure)
+        & pressure.between(PLOT_PRESSURE_TOP, PLOT_PRESSURE_BOTTOM)
+    ].sort_values("pressure_hpa", ascending=False).copy()
+
+
+def _wind_max(frame):
+    if "wind_speed_ms" not in frame:
+        return None
+    finite = frame.loc[np.isfinite(frame["wind_speed_ms"])]
+    if finite.empty:
+        return None
+    row = finite.loc[finite["wind_speed_ms"].idxmax()]
+    return float(row["wind_speed_ms"]), float(row["pressure_hpa"])
+
+
 def _diagnostic_text(result: ProfileResult, df) -> str:
     lines = [f"Действителен {result.valid_time_utc:%d.%m.%Y %H:%M UTC}"]
-    if "wind_speed_ms" in df:
-        row = df.loc[df["wind_speed_ms"].idxmax()]
-        lines.append(f"Vmax {float(row['wind_speed_ms']):.0f} м/с на {int(round(float(row['pressure_hpa'])))} гПа")
+    visible = _wind_max(df)
+    full = _wind_max(result.dataframe)
+    if visible is not None:
+        lines.append(f"Макс. ветер на рисунке {visible[0]:.1f} м/с / {visible[1]:g} гПа")
+    else:
+        lines.append("Макс. ветер на рисунке: нет данных")
+    if full is not None and not PLOT_PRESSURE_TOP <= full[1] <= PLOT_PRESSURE_BOTTOM:
+        lines.append(f"Вне рисунка: макс. ветер {full[0]:.1f} м/с / {full[1]:g} гПа")
     return " · ".join(lines)
 
 
@@ -71,7 +99,7 @@ def write_profile_png(result: ProfileResult) -> Path:
 
     apply_meteo_rcparams(plt)
 
-    df = result.dataframe.dropna(subset=["pressure_hpa"]).sort_values("pressure_hpa", ascending=False).copy()
+    df = visible_profile(result.dataframe)
     if df.empty:
         raise ValueError("Пустой профиль: нечего строить")
 
@@ -104,6 +132,7 @@ def write_profile_png(result: ProfileResult) -> Path:
         axes[2].fill_betweenx(pressure, 0, df["wind_speed_ms"], color="#94A3B8", alpha=0.18)
         axes[2].set_xlabel("V, м/с")
         axes[2].set_title("Скорость ветра")
+        axes[2].set_xlim(left=0)
 
         rows = _nearest_rows(df, WIND_LEVELS)
         if rows:
@@ -123,13 +152,13 @@ def write_profile_png(result: ProfileResult) -> Path:
                 )
         axes[3].set_xlim(0, 1.55)
         axes[3].set_xticks([])
-        axes[3].set_xlabel("Zg MSL · dd° / V м/с")
+        axes[3].set_xlabel("Высота · направление / скорость")
         axes[3].set_title("Ветер")
         for axis in axes:
             _setup_pressure_axis(axis, df)
 
         add_footer(fig, _diagnostic_text(result, df), y=0.045, fontsize=10)
-        add_footer(fig, "Zg: геопотенциальная высота MSL · ветер: откуда, °/м/с", fontsize=9)
+        add_footer(fig, "Zg: геопотенциальная высота над уровнем моря · ветер: откуда, ° / м/с", fontsize=9)
         fig.tight_layout(rect=(0, 0.09, 1, 0.92))
         fig.savefig(out_path, dpi=170, bbox_inches="tight")
     except Exception:

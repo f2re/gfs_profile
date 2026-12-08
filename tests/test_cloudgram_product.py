@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 import xarray as xr
@@ -49,8 +50,52 @@ def _layer_dataset(variable: str, values, *, short_name: str):
 
 
 class CloudgramProductTests(unittest.TestCase):
+    def test_missing_accumulation_is_explicitly_estimated_from_rate(self) -> None:
+        from cloudgram_product import _read_cloudgram_cell
+        from gfs_core import GfsRun
+        from cloudgram_mobile import mobile_cell, mobile_rows
+        from route_data_quality import surface_data_quality
+        from types import SimpleNamespace
+        # Only real field semantics are provided: instantaneous 2 mm/h, no APCP.
+        datasets = [_scalar_dataset("prate", 2 / 3600, short_name="prate", type_of_level="surface")]
+        with patch("cloudgram_product.download_gfs_subset_to_disk", return_value=("subset.grib", 55, 37)), \
+             patch("cloudgram_product.open_grib_datasets", return_value=datasets):
+            cell, _, _, _ = _read_cloudgram_cell(GfsRun("20261207", "12"), 24, 55, 37, duration_hours=3)
+        self.assertEqual(cell.precip_mm, 6)
+        self.assertEqual(cell.precip_rate_mmh, 2)
+        self.assertEqual(cell.precip_source, "instant_rate_estimate")
+        self.assertEqual(mobile_cell("precip", cell)[1], "≈6.0")
+        self.assertEqual(mobile_cell("interval", cell)[1], "≈3")
+        self.assertIn("interval", dict(mobile_rows(SimpleNamespace(cells=[cell]))))
+        self.assertFalse(surface_data_quality(cell)["complete"])
+
     def test_default_leads_are_three_hourly_to_72(self) -> None:
         self.assertEqual(cloudgram_leads(0, 12, 3), [0, 3, 6, 9, 12])
+
+    def test_unknown_convective_interval_is_not_replaced_in_source_metadata(self) -> None:
+        from cloudgram_product import _read_cloudgram_cell
+        from gfs_core import GfsRun
+        from route_data_quality import convection_data_quality
+        with patch("cloudgram_product.download_gfs_subset_to_disk", return_value=("subset.grib", 55, 37)), \
+             patch("cloudgram_product.open_grib_datasets", return_value=[]), \
+             patch("cloudgram_product._selected_scalar", side_effect=[(1.0, 3.0), (.6, None)]):
+            cell, _, _, _ = _read_cloudgram_cell(GfsRun("20261207", "12"), 24, 55, 37, duration_hours=3)
+        self.assertEqual(cell.conv_precip_mm, .6)
+        self.assertIsNone(cell.conv_precip_interval_hours)
+        self.assertFalse(convection_data_quality(cell)["complete"])
+
+    def test_missing_grib_visibility_does_not_create_low_visibility_signal(self) -> None:
+        from cloudgram_product import _read_cloudgram_cell
+        from gfs_core import GfsRun
+        from route_data_quality import surface_data_quality
+        datasets = [_scalar_dataset("vis", np.nan, short_name="vis", type_of_level="surface")]
+        with patch("cloudgram_product.download_gfs_subset_to_disk", return_value=("subset.grib", 55, 37)), \
+             patch("cloudgram_product.open_grib_datasets", return_value=datasets):
+            cell, _, _, missing = _read_cloudgram_cell(GfsRun("20261207", "12"), 24, 55, 37)
+        self.assertIsNone(cell.visibility_km)
+        self.assertEqual(cell.phenomena, "—")
+        self.assertIn("visibility", missing)
+        self.assertFalse(surface_data_quality(cell)["available"])
 
     def test_cloudgram_is_limited_to_120_hours(self) -> None:
         with self.assertRaises(GfsProfileError):
@@ -98,6 +143,14 @@ class CloudgramProductTests(unittest.TestCase):
         self.assertEqual(agl, 0.0)
         self.assertEqual(source, 0.0)
         self.assertFalse(_is_no_ceiling_value(source))
+
+    def test_invalid_ceiling_is_unknown_not_no_ceiling(self) -> None:
+        for raw in (20002.0, 1e20, -1.0):
+            with self.subTest(raw=raw):
+                datasets = [_scalar_dataset("gh_ceiling", raw, short_name="gh", type_of_level="cloudCeiling")]
+                agl, source, _surface = _ceiling_agl(datasets)
+                self.assertIsNone(agl)
+                self.assertFalse(_is_no_ceiling_value(source))
 
     def test_cape_cin_use_180_0_hpa_layer(self) -> None:
         datasets = [

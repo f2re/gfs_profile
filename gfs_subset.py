@@ -415,7 +415,8 @@ def scalar_from_datasets(
     if selected is None:
         return default
     try:
-        return float(np.asarray(selected.data_array.values).squeeze().flat[0])
+        value = float(np.asarray(selected.data_array.values).squeeze().flat[0])
+        return value if np.isfinite(value) else default
     except Exception:
         return default
 

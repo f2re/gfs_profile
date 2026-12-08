@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from aviation_style import AVIATION, risk_color, risk_label
+from ceiling_status import route_ceiling_text, surface_ceiling
 import route_profile_plot as legacy
 from route_profile import RouteProfileData
 from route_profile_icons import draw_hazard_icon
@@ -202,10 +203,13 @@ def _draw_card_shell(ax, score: int, *, rounded: bool) -> None:
     ax.add_patch(patch)
 
 
-def _summary_text(assessment: CardAssessment) -> str:
+def _summary_text(assessment: CardAssessment, point_count: int) -> str:
     if not assessment.hazards:
-        return "Значимых рисков нет"
-    parts = [f"{hazard.label} {hazard.fraction * 100:.0f}%" for hazard in assessment.hazards[:2]]
+        return "Нет выделенных сигналов"
+    parts = [
+        f"{hazard.label} {round(hazard.fraction * point_count)}/{point_count} тчк."
+        for hazard in assessment.hazards[:2]
+    ]
     return "\n".join(parts)
 
 
@@ -224,7 +228,9 @@ def draw_simple_cards(ax, data: RouteProfileData) -> None:
         _draw_card_shell(card, assessment.score, rounded=True)
         _card_caption(card, group, point)
         peak_note = f" · пик R{assessment.peak_score}" if assessment.peak_score > assessment.score else ""
-        card.text(0.5, 0.74, risk_label(assessment.score) + peak_note, ha="center", va="center",
+        unknown_ceiling = any(surface_ceiling(data.waypoints[i].surface).status == "unknown" for i in group.point_indices)
+        coverage_mark = "*" if unknown_ceiling else ""
+        card.text(0.5, 0.74, risk_label(assessment.score) + peak_note + coverage_mark, ha="center", va="center",
                   fontsize=10, fontweight="bold", color=risk_color(assessment.score))
         hazards = assessment.hazards[:2]
         if hazards:
@@ -232,9 +238,11 @@ def draw_simple_cards(ax, data: RouteProfileData) -> None:
                 draw_hazard_icon(card, hazard.key, (index + 1) / (len(hazards) + 1), 0.52,
                                  size=16, transform=card.transAxes, color=hazard.color, zorder=8)
         else:
-            card.text(0.5, 0.52, "✓", ha="center", va="center", fontsize=16,
-                      color=AVIATION.safe, fontweight="bold")
-        card.text(0.5, 0.28, _summary_text(assessment), ha="center", va="center",
+            # A local risk category is not an operational clearance.
+            card.text(0.5, 0.52, "?" if unknown_ceiling else "·", ha="center", va="center", fontsize=16,
+                      color=PALETTE.muted, fontweight="bold")
+        summary = "ВНГО: нет данных" if unknown_ceiling and not hazards else _summary_text(assessment, len(group.point_indices))
+        card.text(0.5, 0.28, summary, ha="center", va="center",
                   fontsize=8.4, color=PALETTE.muted, linespacing=1.12)
 
 
@@ -256,10 +264,10 @@ def draw_professional_cards(ax, data: RouteProfileData) -> None:
         vmax = float(np.max(finite_wind)) if finite_wind.size else 0.0
         precip = max((data.waypoints[index].surface.precip_mm or 0.0) for index in indices)
         vis_values = [data.waypoints[index].surface.visibility_km for index in indices if data.waypoints[index].surface.visibility_km is not None]
-        ceiling_values = [data.waypoints[index].surface.ceiling_m for index in indices if data.waypoints[index].surface.ceiling_m is not None]
         vis = min(vis_values) if vis_values else None
-        ceiling = min(ceiling_values) if ceiling_values else None
+        vis_text = "—" if vis is None else f"{vis:.2f} км" if vis < 1 else f"{vis:.1f} км" if vis < 5 else f"{vis:.0f} км"
+        ceiling_text = route_ceiling_text(data.waypoints[index].surface for index in indices)
         card.text(0.5, 0.40,
                   f"Vmax {vmax:.0f} м/с · P {precip:.1f} мм\n"
-                  f"VIS {'—' if vis is None else f'{vis:.0f} км'} · ВНГО {'—' if ceiling is None else f'{ceiling:.0f} м'}",
+                  f"VIS {vis_text} · ВНГО {ceiling_text}",
                   ha="center", va="center", fontsize=8.4, color=PALETTE.muted, linespacing=1.3)

@@ -6,18 +6,37 @@ import re
 from typing import Any, Callable, NamedTuple
 
 from gfs_core import GfsProfileError, GfsRun, latest_available_run_for_lead, validate_lead
-from route_profile import ROUTE_DEFAULT_SPEED_KMH, ROUTE_MAX_SPEED_KMH, ROUTE_MIN_SPEED_KMH, write_route_csv
+from route_profile import ROUTE_DEFAULT_SPEED_KMH, ROUTE_MAX_SPEED_KMH, ROUTE_MIN_SPEED_KMH, write_route_csv, route_terrain_metadata
 from route_profile_contract import (
     ROUTE_SPATIAL_STEP_KM,
     ROUTE_SPATIAL_STEPS_KM,
-    build_route_profile_data,
     route_summary,
     route_waypoint_specs,
     validate_spatial_step,
 )
-from route_profile_plot import write_route_profile_png
 
 from .contracts import CommonProductResult, ProductAttachment, ProgressEvent
+
+def build_route_profile_data(*args, **kwargs):
+    """Resolve the diagnostic builder after policy installation, on every transport."""
+    import route_profile_contract
+    import route_profile_vertical_policy
+
+    route_profile_vertical_policy.install()
+    return route_profile_contract.build_route_profile_data(*args, **kwargs)
+
+
+def write_route_profile_png(data):
+    """Do not capture the legacy renderer before the common renderer is installed."""
+    from route_profile_rendering import write_route_profile_png as render
+
+    return render(data)
+
+
+def write_route_outputs(data):
+    from route_profile_rendering import write_route_product_attachments
+    return write_route_product_attachments(data)
+
 
 RUN_RE = re.compile(r"\brun=(?P<date>\d{8})[/-]?(?P<cycle>00|06|12|18)\b", re.IGNORECASE)
 SPEED_RE = re.compile(r"\b(?:speed|v|скорость)=(?P<value>\d{2,4})\b", re.IGNORECASE)
@@ -163,7 +182,7 @@ def build_route_product_result(
     if progress_callback:
         progress_callback(ProgressEvent("run", f"GFS {selected_run.date} {selected_run.cycle}Z", data={"run_date": selected_run.date, "run_cycle": selected_run.cycle, "max_lead": max_lead}))
     callback = _progress_adapter(progress_callback)
-    png_path = None
+    route_outputs = []
     csv_path = None
     try:
         data = build_route_profile_data(
@@ -178,7 +197,7 @@ def build_route_product_result(
         )
         if progress_callback:
             progress_callback(ProgressEvent("plot_start", "Строю маршрутный PNG/CSV"))
-        png_path = write_route_profile_png(data)
+        route_outputs = write_route_outputs(data)
         csv_path = write_route_csv(data)
         if progress_callback:
             progress_callback(ProgressEvent("plot_done", "PNG и CSV готовы"))
@@ -190,18 +209,23 @@ def build_route_product_result(
             "distance_km": distance, "duration_hours": duration, "point_count": len(specs),
             "origin": route_recipe_params(origin, destination, params)["origin"],
             "destination": route_recipe_params(origin, destination, params)["destination"],
+            "render_version": "route_native_mobile_ru_v4", "vertical_domain_gpm": [0, 4000],
+            "render_attachments": len(route_outputs),
         }
+        terrain = route_terrain_metadata(data)
+        if terrain is not None:
+            metadata["terrain"] = terrain
         return CommonProductResult(
             product="route",
             summary=route_summary(data),
             attachments=[
-                ProductAttachment("image", png_path, png_path.name, f"PNG · ROUTE {params['mode'].upper()} · GFS {selected_run.date} {selected_run.cycle}Z · {origin.label} → {destination.label}", "image/png"),
-                ProductAttachment("file", csv_path, csv_path.name, "CSV · точки маршрута, ETA, уровни до 500 гПа и модельные диагностические риски", "text/csv"),
+                *route_outputs,
+                ProductAttachment("file", csv_path, csv_path.name, "CSV · исходные уровни 0–4 км, время прибытия и диагностика", "text/csv"),
             ],
             metadata=metadata,
             repeat_command=route_repeat_command(origin, destination, params, selected_run),
         )
     except Exception:
-        if png_path: png_path.unlink(missing_ok=True)
+        for attachment in route_outputs: attachment.path.unlink(missing_ok=True)
         if csv_path: csv_path.unlink(missing_ok=True)
         raise

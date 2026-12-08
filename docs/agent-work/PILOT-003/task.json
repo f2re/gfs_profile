@@ -1,0 +1,53 @@
+{
+  "task_id": "PILOT-003",
+  "objective": "Read-only comparison and method passport for cloud-water icing diagnostics across maps, diagnostic profiles and routes. Design common primitives without equating different indices.",
+  "baseline_ref": "ed6559788354a4fecf8467128a01e64e7682bf7d",
+  "requirements": [
+    "R01",
+    "R02",
+    "R03",
+    "R04",
+    "R05",
+    "R06",
+    "R07",
+    "R09",
+    "R11",
+    "R12",
+    "R14"
+  ],
+  "input_versions": {
+    "repo": "f2re/gfs_profile",
+    "agent_overlay": "c5a1254b9dcd81035078df51415d1d59d9fb471b",
+    "contract_sha256": "c67a31e8feeb8a2a487e6d81b189356fee23f1f333b619b50040b5f5285ee0cb"
+  },
+  "risk": "critical",
+  "scope": [
+    "read-only: icing_meteorology.py, icing_io.py, diagnostic_profile.py, aero_meteorology.py, windgram_product.py, route_profile_vertical_policy.py, meteorological methods/specs and tests"
+  ],
+  "constraints": [
+    "start after PILOT-002 acceptance",
+    "separate CLWMR, RWMR, ICMR and freezing precipitation",
+    "TCDC and liquid water at the same level/interval; missing field is unknown",
+    "no change to scientific thresholds until independent review",
+    "no forecast validation claims without observations"
+  ],
+  "expected_artifacts": [
+    "field inventory and source-specific method passports",
+    "cross-product same-coordinate same-time oracle, E03 failure case, cloud-only and rainwater counterexamples",
+    "candidate common diagnostic interface and masks",
+    "independent verdict and separate implementation task"
+  ],
+  "budget": {
+    "max_active_agents": 3,
+    "max_repair_rounds": 2,
+    "time_minutes": 45
+  },
+  "owner_gate": true,
+  "allowed_tools": [
+    "read-only Git",
+    "primary scientific literature",
+    "analytic synthetic oracles",
+    "read-only live GFS subset if available",
+    "independent native agent contexts when available"
+  ]
+}

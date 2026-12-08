@@ -37,6 +37,10 @@ def main() -> int:
         include_surface_row=True,
     )
     frame = diagnostic.dataframe
+    _require(diagnostic.terrain is not None, "Нет нативной поверхности в диагностике")
+    native = frame[frame["level_source"] == "GFS isobaric"]
+    _require(bool((native["height_above_model_surface_gpm"] >= 0).all()), "Подземный HGT в диагностике")
+    _require(bool((native["pressure_hpa"] <= diagnostic.terrain.surface.pressure_hpa).all()), "Подземный PRES в диагностике")
     required_columns = {
         "cloud_liquid_mixing_ratio_kgkg",
         "cloud_ice_mixing_ratio_kgkg",
@@ -88,6 +92,8 @@ def main() -> int:
     run384 = latest_available_run_for_lead(384)
     long_profile = build_profile(run384, 384, 55.75, 37.62)
     _require(not long_profile.dataframe.empty, "GFS +384 профиль пуст")
+    _require(long_profile.terrain is not None, "Нет нативной поверхности GFS +384")
+    _require(bool((long_profile.dataframe["height_above_model_surface_gpm"] >= 0).all()), "Подземный HGT GFS +384")
     print(f"GFS +384: run {run384.date} {run384.cycle}Z, rows={len(long_profile.dataframe)}")
     return 0
 

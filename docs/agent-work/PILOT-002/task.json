@@ -1,0 +1,55 @@
+{
+  "task_id": "PILOT-002",
+  "objective": "Verify candidate ceiling data-quality semantics and route service import-order fix against installed v1 package; separate native agent contexts and independent verdict.",
+  "baseline_ref": "ed6559788354a4fecf8467128a01e64e7682bf7d",
+  "requirements": [
+    "R01",
+    "R02",
+    "R04",
+    "R06",
+    "R07",
+    "R08",
+    "R09",
+    "R11",
+    "R12",
+    "R14"
+  ],
+  "input_versions": {
+    "repo": "f2re/gfs_profile",
+    "agent_overlay": "c5a1254b9dcd81035078df51415d1d59d9fb471b",
+    "ceiling_candidate": "4912b24972e235420eeb24b1b57ac219d5cc6615",
+    "route_candidate": "ed6559788354a4fecf8467128a01e64e7682bf7d",
+    "contract_sha256": "c67a31e8feeb8a2a487e6d81b189356fee23f1f333b619b50040b5f5285ee0cb"
+  },
+  "risk": "critical",
+  "scope": [
+    "read-only: ceiling_status.py, cloudgram_product.py, cloudgram_plot.py, cloudgram_render.py, route_profile.py, route_profile_card_policy.py, route_profile_render_common.py",
+    "read-only: messenger/route_service.py, route_profile_vertical_policy.py, tests/test_ceiling_status.py, tests/test_route_service_cold_import.py, relevant contract and render tests",
+    "if needed propose separate scoped repair task; one writer per file"
+  ],
+  "constraints": [
+    "no actual sends or deployment",
+    "no changes to SFIP/Godske/SLWC/CAT thresholds",
+    "validate same candidate snapshot; fresh review for any changed hash",
+    "no fabricated receipts, no acceptance on any required unverified"
+  ],
+  "expected_artifacts": [
+    "primary source and real GRIB key evidence; AGL/MSL and missing tests",
+    "cold-process wiring trace and full unittest + GFS live smoke receipts",
+    "simple/pro PNG with absent/unknown/mixed cases; mobile audit",
+    "independent verdict R01/R02/R04/R06/R07/R08/R09/R11/R12/R14"
+  ],
+  "budget": {
+    "max_active_agents": 3,
+    "max_repair_rounds": 2,
+    "time_minutes": 45
+  },
+  "owner_gate": true,
+  "allowed_tools": [
+    "read-only Git and isolated worktrees",
+    "official meteorological references",
+    "local and CI test runner",
+    "read-only NOMADS subset",
+    "native agent contexts when available"
+  ]
+}

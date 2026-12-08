@@ -9,6 +9,7 @@ import pandas as pd
 
 from gfs_core import (
     DEFAULT_PROFILE_LEVELS_HPA,
+    GfsProfileError,
     GfsRun,
     ProfileResult,
     ProgressCallback,
@@ -16,6 +17,7 @@ from gfs_core import (
     extract_profile_from_grib_file,
 )
 from gfs_subset import download_gfs_subset_to_disk, open_grib_datasets, scalar_from_datasets
+from vertical_coordinates import HEIGHT_COLUMN, read_model_surface, screen_native_levels
 
 
 RD = 287.05
@@ -124,6 +126,8 @@ def turbulence_proxy_score(shear_ms_per_km: float, gradient_richardson: float | 
     dynamically weak stability; coarse GFS layers cannot resolve all turbulence.
     """
 
+    if not math.isfinite(float(shear_ms_per_km)):
+        return math.nan
     shear = max(0.0, float(shear_ms_per_km))
     ri = float(gradient_richardson) if gradient_richardson is not None else math.nan
     if shear >= 15.0 and math.isfinite(ri) and ri < 0.25:
@@ -162,18 +166,23 @@ def add_profile_diagnostics(frame: pd.DataFrame) -> pd.DataFrame:
         out["temperature_k"].to_numpy(dtype=float),
         out["relative_humidity_pct"].to_numpy(dtype=float),
     )
-    liquid_q = out[list(LIQUID_COLUMNS)].fillna(0.0).sum(axis=1).to_numpy(dtype=float)
-    ice_q = out[list(ICE_COLUMNS)].fillna(0.0).sum(axis=1).to_numpy(dtype=float)
-    hydrometeor_available = out[list(MICROPHYSICS_COLUMNS.values())].notna().any(axis=1).to_numpy(dtype=bool)
-    liquid_available = out[list(LIQUID_COLUMNS)].notna().any(axis=1).to_numpy(dtype=bool)
-    ice_available = out[list(ICE_COLUMNS)].notna().any(axis=1).to_numpy(dtype=bool)
+    # Missing species are not measured zero. Sums of available species are
+    # lower bounds; only complete sets may establish a zero condensate signal.
+    species = out[list(MICROPHYSICS_COLUMNS.values())].replace([np.inf, -np.inf], np.nan).clip(lower=0)
+    liquid_q = species[list(LIQUID_COLUMNS)].fillna(0.0).sum(axis=1).to_numpy(dtype=float)
+    ice_q = species[list(ICE_COLUMNS)].fillna(0.0).sum(axis=1).to_numpy(dtype=float)
+    hydrometeor_available = species.notna().any(axis=1).to_numpy(dtype=bool)
+    liquid_available = species[list(LIQUID_COLUMNS)].notna().any(axis=1).to_numpy(dtype=bool)
+    ice_available = species[list(ICE_COLUMNS)].notna().any(axis=1).to_numpy(dtype=bool)
+    hydrometeor_complete = species.notna().all(axis=1).to_numpy(dtype=bool)
+    liquid_complete = species[list(LIQUID_COLUMNS)].notna().all(axis=1).to_numpy(dtype=bool)
 
     temperature = out["temperature_c"].to_numpy(dtype=float)
     slwc = np.where(liquid_available & (temperature <= 0.5), density * liquid_q * 1000.0, np.nan)
     iwc = np.where(ice_available, density * ice_q * 1000.0, np.nan)
-    liquid_content = np.where(np.isfinite(slwc), np.maximum(0.0, slwc), 0.0)
-    ice_content = np.where(np.isfinite(iwc), np.maximum(0.0, iwc), 0.0)
-    total_condensate = np.where(hydrometeor_available, liquid_content + ice_content, np.nan)
+    # Warm liquid still contributes to cloud condensate, although it is not
+    # supercooled. Preserve available positive mass even in an incomplete set.
+    total_condensate = np.where(hydrometeor_available, density * (liquid_q + ice_q) * 1000.0, np.nan)
 
     out["air_density_kg_m3"] = density
     out["supercooled_liquid_water_content_gm3"] = slwc
@@ -181,18 +190,43 @@ def add_profile_diagnostics(frame: pd.DataFrame) -> pd.DataFrame:
     out["total_condensate_gm3"] = total_condensate
     out["microphysics_available"] = hydrometeor_available
     out["liquid_microphysics_available"] = liquid_available
+    out["microphysics_complete"] = hydrometeor_complete
+    out["liquid_microphysics_complete"] = liquid_complete
 
     spread = temperature - out["dewpoint_c"].to_numpy(dtype=float)
     rh = out["relative_humidity_pct"].to_numpy(dtype=float)
     fallback_cloud = (rh >= 90.0) | ((rh >= 80.0) & (spread <= 2.5))
-    out["cloud_proxy"] = np.where(hydrometeor_available, total_condensate >= 0.001, fallback_cloud)
-    out["cloud_proxy_source"] = np.where(hydrometeor_available, "GFS hydrometeor mixing ratios", "T/RH fallback")
+    thermal_known = np.isfinite(temperature) & np.isfinite(rh)
+    condensate_known = np.isfinite(total_condensate)
+    cloud_from_mass = condensate_known & (total_condensate >= 0.001)
+    full_mass = hydrometeor_complete & condensate_known
+    out["cloud_proxy"] = cloud_from_mass | (~full_mass & thermal_known & fallback_cloud)
+    out["cloud_proxy_known"] = full_mass | cloud_from_mass | thermal_known
+    out["cloud_proxy_source"] = np.where(full_mass, "GFS hydrometeor mixing ratios",
+        np.where(cloud_from_mass, "GFS partial hydrometeors; lower bound", "T/RH fallback"))
 
-    out["icing_proxy_score"] = [
-        icing_proxy_score(t, w if np.isfinite(w) else None, h, microphysics_available=available)
-        for t, w, h, available in zip(temperature, slwc, rh, liquid_available)
-    ]
-    out["icing_proxy_source"] = np.where(liquid_available, "GFS SLWC proxy", "T/RH fallback; max score 1")
+    icing_scores = []
+    icing_sources = []
+    for t, w, h, complete in zip(temperature, slwc, rh, liquid_complete):
+        if not np.isfinite(t):
+            score, source = np.nan, "unavailable: temperature"
+        elif not -30.0 <= t <= 0.5:
+            score, source = 0, "temperature outside icing range"
+        elif complete and np.isfinite(w):
+            score = icing_proxy_score(t, w, h, microphysics_available=True)
+            source = "GFS SLWC proxy"
+        else:
+            measured = icing_proxy_score(t, w, h, microphysics_available=True) if np.isfinite(w) else 0
+            fallback = icing_proxy_score(t, None, h, microphysics_available=False) if np.isfinite(h) else np.nan
+            # A partial positive liquid amount is evidence, a partial zero is
+            # not. Do not erase a high measured signal by falling back to RH.
+            score = max(measured, fallback) if np.isfinite(fallback) else measured if measured > 0 else np.nan
+            source = "partial GFS SLWC + T/RH fallback" if measured > 0 else "T/RH fallback; max score 1"
+        icing_scores.append(score)
+        icing_sources.append(source)
+    out["icing_proxy_score"] = icing_scores
+    out["icing_proxy_known"] = np.isfinite(icing_scores)
+    out["icing_proxy_source"] = icing_sources
 
     z = out["geopotential_height_m"].to_numpy(dtype=float)
     u = out["u_wind_ms"].to_numpy(dtype=float)
@@ -216,6 +250,7 @@ def add_profile_diagnostics(frame: pd.DataFrame) -> pd.DataFrame:
         turbulence_proxy_score(shear, value if np.isfinite(value) else None)
         for shear, value in zip(shear_km, ri)
     ]
+    out["turbulence_proxy_known"] = np.isfinite(out["turbulence_proxy_score"])
     out["thetae_k"] = _thetae_bolton(out)
     if len(out) >= 3 and len(np.unique(z)) >= 3:
         out["thetae_lapse_k_per_km"] = np.gradient(out["thetae_k"].to_numpy(dtype=float), z / 1000.0, edge_order=1)
@@ -241,21 +276,14 @@ def _microphysics_for_levels(datasets: list[object], levels_hpa: tuple[int, ...]
     return pd.DataFrame(rows)
 
 
-def _surface_row(datasets: list[object]) -> dict[str, float | str] | None:
-    pressure_pa = scalar_from_datasets(
-        datasets,
-        ("sp", "pres"),
-        type_of_level=("surface",),
-        step_types=("instant",),
-    )
-    # ecCodes/cfgrib commonly exposes HGT:surface as ``orog`` even though the
-    # source GRIB inventory names the parameter HGT. Keep WMO/NCEP aliases.
-    height_gpm = scalar_from_datasets(
-        datasets,
-        ("orog", "gh", "hgt", "z"),
-        type_of_level=("surface",),
-        step_types=("instant",),
-    )
+def _surface_row(datasets: list[object], reference=None) -> dict[str, float | str] | None:
+    # Terrain is independent of parcel availability and is mandatory.
+    try:
+        reference = reference or read_model_surface(datasets)
+    except ValueError:
+        return None
+    pressure_pa = reference.pressure_hpa * 100.0
+    height_gpm = reference.zg_gpm
     temperature_k = scalar_from_datasets(
         datasets,
         ("t2m", "2t", "t", "tmp"),
@@ -291,13 +319,15 @@ def _surface_row(datasets: list[object]) -> dict[str, float | str] | None:
         level=10.0,
         step_types=("instant",),
     )
-    if pressure_pa is None or height_gpm is None or temperature_k is None:
+    if temperature_k is None or u is None or v is None or not np.isfinite([temperature_k, u, v]).all():
+        # A missing 10 m component is not a calm wind. Use the documented
+        # lowest-isobaric parcel fallback instead of inventing a surface row.
         return None
     temperature_c = float(temperature_k) - 273.15
-    if dewpoint_k is not None:
+    if dewpoint_k is not None and np.isfinite(dewpoint_k):
         dewpoint_c = float(dewpoint_k) - 273.15
         rh_value = relative_humidity_from_t_td(temperature_c, dewpoint_c)
-    elif rh is not None:
+    elif rh is not None and np.isfinite(rh):
         rh_value = float(np.clip(rh, 1.0, 100.0))
         alpha = math.log(rh_value / 100.0) + 17.625 * temperature_c / (243.04 + temperature_c)
         dewpoint_c = 243.04 * alpha / (17.625 - alpha)
@@ -307,8 +337,9 @@ def _surface_row(datasets: list[object]) -> dict[str, float | str] | None:
         "pressure_hpa": float(pressure_pa) / 100.0,
         "temperature_k": float(temperature_k),
         "relative_humidity_pct": rh_value,
-        "u_wind_ms": float(u or 0.0),
-        "v_wind_ms": float(v or 0.0),
+        "u_wind_ms": float(u),
+        "v_wind_ms": float(v),
+        HEIGHT_COLUMN: 0.0,
         "geopotential_height_m": float(height_gpm),
         "level_source": "GFS surface/2 m/10 m",
         "dewpoint_c": dewpoint_c,
@@ -328,9 +359,9 @@ def build_diagnostic_profile(
     """Build one GFS point subset with thermodynamics and hydrometeors."""
 
     selected_levels = tuple(levels_hpa or DEFAULT_PROFILE_LEVELS_HPA)
-    level_tokens = list(pressure_level_tokens(selected_levels))
+    level_tokens = [*pressure_level_tokens(selected_levels), "lev_surface"]
     if include_surface_row:
-        level_tokens.extend(("lev_surface", "lev_2_m_above_ground", "lev_10_m_above_ground"))
+        level_tokens.extend(("lev_2_m_above_ground", "lev_10_m_above_ground"))
 
     path, grid_lat, grid_lon = download_gfs_subset_to_disk(
         run.date,
@@ -340,27 +371,32 @@ def build_diagnostic_profile(
         lon,
         DIAGNOSTIC_PROFILE_VARIABLES,
         tuple(level_tokens),
-        product_key="diagnostic_profile_surface_v3" if include_surface_row else "diagnostic_profile_v2",
+        product_key="diagnostic_profile_surface_terrain_v1" if include_surface_row else "diagnostic_profile_terrain_v1",
         progress_callback=progress_callback,
     )
 
     frame = extract_profile_from_grib_file(path, progress_callback=progress_callback)
     with tempfile.TemporaryDirectory() as tmp:
         datasets = open_grib_datasets(path, Path(tmp))
-        microphysics = _microphysics_for_levels(datasets, selected_levels)
-        frame = frame.merge(microphysics, on="pressure_hpa", how="left")
-        if include_surface_row:
-            surface = _surface_row(datasets)
-            if surface is not None:
-                surface_height = float(surface["geopotential_height_m"])
-                surface_pressure = float(surface["pressure_hpa"])
-                frame = frame[
-                    (frame["geopotential_height_m"] >= surface_height - 20.0)
-                    & (frame["pressure_hpa"] <= surface_pressure + 5.0)
-                ].copy()
-                row = {column: np.nan for column in frame.columns}
-                row.update(surface)
-                frame = pd.concat([pd.DataFrame([row]), frame], ignore_index=True)
+        try:
+            try:
+                reference = read_model_surface(datasets)
+            except ValueError as exc:
+                raise GfsProfileError(f"Нет пригодных HGT/PRES поверхности GFS: {exc}") from exc
+            frame, terrain = screen_native_levels(frame, reference)
+            if frame.empty:
+                raise GfsProfileError("Нет пригодных изобарических уровней над модельным рельефом")
+            microphysics = _microphysics_for_levels(datasets, selected_levels)
+            frame = frame.merge(microphysics, on="pressure_hpa", how="left")
+            if include_surface_row:
+                surface = _surface_row(datasets, reference)
+                if surface is not None:
+                    row = {column: np.nan for column in frame.columns}
+                    row.update(surface)
+                    frame = pd.concat([pd.DataFrame([row]), frame], ignore_index=True)
+        finally:
+            for dataset in datasets:
+                dataset.close()
 
     frame = add_derived_parameters(frame)
     if "level_source" not in frame:
@@ -380,4 +416,5 @@ def build_diagnostic_profile(
         grid_lon=grid_lon,
         grib_path=path,
         dataframe=frame,
+        terrain=terrain,
     )

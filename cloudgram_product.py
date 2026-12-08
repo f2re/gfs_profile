@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ceiling_status import GFS_NO_CEILING_M, GFS_NO_CEILING_TOLERANCE_M, native_ceiling
 from gfs_core import GfsProfileError, GfsRun, ProgressCallback, canonical_leads
 from gfs_subset import (
     GribFieldSelector,
@@ -24,8 +25,6 @@ CLOUDGRAM_DEFAULT_TO = 72
 CLOUDGRAM_DEFAULT_STEP = 3
 CLOUDGRAM_MAX_TO = 120
 CAPE_LAYER_PA = 18000.0
-GFS_NO_CEILING_M = 20000.0
-GFS_NO_CEILING_TOLERANCE_M = 1.0
 
 CLOUDGRAM_VARIABLES = (
     "LCDC",
@@ -84,6 +83,7 @@ class CloudgramCell:
     cape_layer: str = "180–0 hPa AGL"
     precip_interval_hours: float | None = None
     conv_precip_interval_hours: float | None = None
+    precip_source: str = "accumulation"
 
 
 @dataclass(frozen=True)
@@ -96,6 +96,7 @@ class CloudgramData:
     leads: list[int]
     cells: list[CloudgramCell]
     missing_fields: tuple[str, ...] = ()
+    location_name: str = ""
 
 
 def cloudgram_leads(lead_from: int = 0, lead_to: int = CLOUDGRAM_DEFAULT_TO, step: int = CLOUDGRAM_DEFAULT_STEP) -> list[int]:
@@ -205,7 +206,7 @@ def _hazard_score(
     if cb_score >= 2:
         score = max(score, 2)
         reasons.append("конвективный потенциал")
-    if phenomena == "TSRA":
+    if phenomena in {"TSRA", "TSSN", "TS"}:
         score = max(score, 4)
         reasons.append("модельная гроза")
 
@@ -264,13 +265,7 @@ def _cape_cin_180(datasets) -> tuple[float | None, float | None, str]:
 
 
 def _is_no_ceiling_value(value: float | None) -> bool:
-    if value is None:
-        return False
-    try:
-        numeric = float(value)
-    except (TypeError, ValueError):
-        return False
-    return math.isfinite(numeric) and numeric >= GFS_NO_CEILING_M - GFS_NO_CEILING_TOLERANCE_M
+    return native_ceiling(value).status == "absent"
 
 
 def _ceiling_agl(datasets) -> tuple[float | None, float | None, float | None]:
@@ -300,12 +295,8 @@ def _ceiling_agl(datasets) -> tuple[float | None, float | None, float | None]:
         ceiling_value = float(ceiling_source)
     except (TypeError, ValueError):
         return None, ceiling_source, surface_value
-    if not math.isfinite(ceiling_value) or abs(ceiling_value) > 1e8 or ceiling_value < 0:
-        return None, ceiling_source, surface_value
-    if _is_no_ceiling_value(ceiling_value):
-        return None, ceiling_value, surface_value
     # NCEP UPP cloudCeiling HGT is already metres above the surface (AGL).
-    return ceiling_value, ceiling_value, surface_value
+    return native_ceiling(ceiling_value).agl_m, ceiling_value, surface_value
 
 def _read_cloudgram_cell(
     run: GfsRun,
@@ -354,11 +345,17 @@ def _read_cloudgram_cell(
             ),
         )
         apcp_total = _mm_from_kgm2(apcp_value)
-        precip_interval = float(apcp_interval or requested_interval)
+        precip_interval = float(apcp_interval) if apcp_interval is not None and apcp_interval > 0 else None
         prate = _mmh_from_prate(
             scalar_from_datasets(datasets, ("prate",), type_of_level=("surface",), step_types=("instant",))
         )
-        apcp = _precip_from_total_or_rate(apcp_total, prate, precip_interval)
+        apcp = _precip_from_total_or_rate(apcp_total, prate, requested_interval)
+        precip_source = ("accumulation" if apcp_total is not None else
+                         "instant_rate_estimate" if prate is not None else "missing")
+        if precip_source == "instant_rate_estimate":
+            precip_interval = requested_interval
+        elif precip_source == "missing":
+            precip_interval = None
 
         acpcp_value, acpcp_interval = _selected_scalar(
             datasets,
@@ -370,7 +367,7 @@ def _read_cloudgram_cell(
             ),
         )
         acpcp = _mm_from_kgm2(acpcp_value)
-        conv_interval = float(acpcp_interval or requested_interval)
+        conv_interval = float(acpcp_interval) if acpcp_interval is not None and acpcp_interval > 0 else None
         cprat = _mmh_from_prate(
             scalar_from_datasets(datasets, ("cprat",), type_of_level=("surface",), step_types=("instant",))
         )
@@ -400,9 +397,12 @@ def _read_cloudgram_cell(
             missing.add(name)
     if ceiling is None and not _is_no_ceiling_value(ceiling_source):
         missing.add("ceiling_agl")
-    cb = _cb_score(cape, cin, acpcp, conv_cloud, cprat, conv_interval)
+    # Preserve the established fallback calculation while keeping an unknown
+    # source interval explicit; quality must not mistake the requested step
+    # for a verified accumulation period.
+    cb = _cb_score(cape, cin, acpcp, conv_cloud, cprat, conv_interval or requested_interval)
     phenomena = _phenomena(apcp, precip_type, cb, visibility)
-    hazard, hazard_text = _hazard_score(cb, apcp, ceiling, visibility, phenomena, precip_interval)
+    hazard, hazard_text = _hazard_score(cb, apcp if precip_interval is not None else None, ceiling, visibility, phenomena, precip_interval)
     valid_time = run.run_datetime_utc + timedelta(hours=lead_hour)
 
     return (
@@ -433,6 +433,7 @@ def _read_cloudgram_cell(
             cape_layer=cape_layer,
             precip_interval_hours=precip_interval,
             conv_precip_interval_hours=conv_interval,
+            precip_source=precip_source,
         ),
         grid_lat,
         grid_lon,

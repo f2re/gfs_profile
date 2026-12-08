@@ -28,7 +28,8 @@ def _set_hatch_color(contour_set, color: str) -> None:
 
 def _draw_clouds(ax, grid: RouteDisplayGrid) -> None:
     xx, yy = np.meshgrid(grid.x_km, grid.pressure_hpa)
-    available = [level for level in (0.42, 0.70) if float(np.nanmax(grid.cloud_intensity)) >= level]
+    finite = grid.cloud_intensity[np.isfinite(grid.cloud_intensity)]
+    available = [level for level in (0.42, 0.70) if finite.size and float(np.max(finite)) >= level]
     if not available:
         return
     contour = ax.contour(xx, yy, grid.cloud_intensity, levels=available, colors=[PALETTE.cloud_mid, PALETTE.cloud][: len(available)], linewidths=[0.55, 0.75][: len(available)], linestyles=["--", "-"][: len(available)], alpha=0.72, zorder=2)
@@ -40,8 +41,8 @@ def _draw_hazards(ax, grid: RouteDisplayGrid) -> None:
     from matplotlib import rc_context
 
     xx, yy = np.meshgrid(grid.x_km, grid.pressure_hpa)
-    icing = np.ma.masked_where(grid.icing_intensity < 0.32, grid.icing_intensity)
-    turbulence = np.ma.masked_where(grid.turbulence_intensity < 0.32, grid.turbulence_intensity)
+    icing = np.ma.masked_invalid(np.ma.masked_where(grid.icing_intensity < 0.32, grid.icing_intensity))
+    turbulence = np.ma.masked_invalid(np.ma.masked_where(grid.turbulence_intensity < 0.32, grid.turbulence_intensity))
     if icing.count():
         with rc_context({"hatch.color": PALETTE.icing, "hatch.linewidth": 0.38}):
             filled = ax.contourf(xx, yy, icing, levels=[0.32, 0.58, 1.01], colors=[PALETTE.icing_light, PALETTE.icing_light], alpha=PRO_STYLE.icing_alpha, hatches=["..", "...."], zorder=3)

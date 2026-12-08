@@ -10,6 +10,7 @@ from typing import Any, Callable
 
 from forecast_menu import UNVERIFIED_TIME_TEXT, ensure_menu_run, menu_run
 from forecast_time import forecast_lead_label, forecast_time_lines, forecast_range_lines
+from forecast_presentation import FORECAST_READING_HELP
 
 from .callback_codec import CallbackCodecError, decode_callback, encode_callback
 from .contracts import MessengerGateway, NormalizedEvent, ProgressEvent, UiButton, UiKeyboard
@@ -29,7 +30,8 @@ HELP_TEXT = (
     "/meteogram — метеограмма · /map — карта\n"
     "/icing — обледенение по району · /route — маршрут\n"
     "/settings — точки и сценарии · /schedule — расписания\n"
-    "/status — состояние · /cancel — отмена · /start — меню"
+    "/status — состояние · /cancel — отмена · /start — меню\n\n"
+    + FORECAST_READING_HELP
 )
 
 

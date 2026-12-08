@@ -1,0 +1,58 @@
+{
+  "task_id": "PILOT-005",
+  "objective": "Implement and test the common native GFS terrain/pressure contract and selected portrait low-altitude view without promoting an unverified scientific change to production.",
+  "baseline_ref": "3fe5822114b92f442cc20b7f437ee1aa387c6df2",
+  "requirements": [
+    "R01",
+    "R02",
+    "R04",
+    "R06",
+    "R07",
+    "R08",
+    "R09",
+    "R11",
+    "R12",
+    "R14"
+  ],
+  "input_versions": {
+    "repo": "f2re/gfs_profile",
+    "baseline": "3fe5822114b92f442cc20b7f437ee1aa387c6df2",
+    "reference_sample": "47753529925",
+    "contract_sha256": "c67a31e8feeb8a2a487e6d81b189356fee23f1f333b619b50040b5f5285ee0cb"
+  },
+  "risk": "critical",
+  "scope": [
+    "chief-architect: ADR, task contracts, queue and integration; one writer per file",
+    "meteorology-researcher: public source references and independent unit semantics; no private repository upload",
+    "software-engineer: vertical_coordinates.py, gfs_core.py, gfs_product_core.py, diagnostic_profile.py, route_profile.py, route_profile_vertical_policy.py, windgram_product.py, common services, related tests",
+    "visualization-architect: route_profile_smoothing/render*, windgram_plot.py, low_altitude_render/sample.py, visual tests",
+    "independent-verifier: separate context read-only original requirements, raw GRIB and exact candidate"
+  ],
+  "constraints": [
+    "strict p<=Ps and Zg>=Zg_s, same run/grid/lead native HGT/PRES; no substitution",
+    "unknown terrain blocks native profile; no false calm, no geometric clearance claim",
+    "exclude masked rows from diagnostics and no display interpolation into unsupported cells",
+    "no threshold or icing method changes, no WN3 substitution",
+    "portrait remains research only; no production messages or deployment",
+    "independent native reviewer required before owner gate"
+  ],
+  "expected_artifacts": [
+    "ADR and real source-research receipts",
+    "common screened profile and exact selection",
+    "unit regression; +24/+384 real GFS smoke; same-route simple/pro CSV",
+    "Moscow and Caucasus real portrait/detail PNG+CSV, missing-coverage cases",
+    "independent acceptance or explicit blockers"
+  ],
+  "budget": {
+    "max_active_agents": 3,
+    "max_repair_rounds": 2,
+    "time_minutes": 45
+  },
+  "owner_gate": true,
+  "allowed_tools": [
+    "Git checkout if available; GitHub API fallback",
+    "public source research",
+    "GitHub Actions unit/live model smoke",
+    "native isolated agent runtime when available"
+  ]
+}
