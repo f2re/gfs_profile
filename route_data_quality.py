@@ -46,8 +46,19 @@ def diagnostic_known_masks(data, point_index):
     return masks
 
 
+def convection_data_quality(surface):
+    """Every input capable of changing thunder_score must have known coverage."""
+    values = [getattr(surface, key, None) for key in
+              ("cape_jkg", "cin_jkg", "convective_cloud_pct", "conv_precip_mm", "conv_precip_rate_mmh")]
+    interval = getattr(surface, "conv_precip_interval_hours", None)
+    complete = (all(_finite(value) for value in values) and _finite(interval) and float(interval) > 0
+                and getattr(surface, "cape_layer", "180–0 hPa AGL") == "180–0 hPa AGL")
+    available = any(_finite(values[i]) for i in (0, 2, 3, 4))
+    return {"complete": bool(complete), "available": bool(available)}
+
+
 def surface_data_quality(surface):
-    """A surface risk grade is a lower bound if required fields are missing."""
+    """Report missing inputs separately from the diagnostic grade."""
     missing = []
     available = False
     surface_known = {
@@ -55,8 +66,7 @@ def surface_data_quality(surface):
         "облачный потолок": surface_ceiling(surface).status != "unknown",
         "осадки": _finite(getattr(surface, "precip_mm", None)) and _finite(getattr(surface, "precip_interval_hours", None))
             and getattr(surface, "precip_source", "accumulation") == "accumulation",
-        "конвекция": _finite(getattr(surface, "cape_jkg", None)) and _finite(getattr(surface, "cin_jkg", None))
-            and (_finite(getattr(surface, "conv_precip_mm", None)) or _finite(getattr(surface, "conv_precip_rate_mmh", None))),
+        "конвекция": convection_data_quality(surface)["complete"],
     }
     for label, known in surface_known.items():
         available |= known

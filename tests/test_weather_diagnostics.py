@@ -13,6 +13,12 @@ from weather_diagnostics import (
 
 
 class WeatherDiagnosticsTests(unittest.TestCase):
+    def test_missing_visibility_never_becomes_zero_visibility(self) -> None:
+        for value in (None, float("nan"), float("inf"), -float("inf")):
+            with self.subTest(value=value):
+                self.assertIsNone(visibility_km(value))
+                self.assertEqual(weather_code(0.0, DASH, 0, visibility_km(value)), DASH)
+
     def test_gfs_visibility_metres_are_always_converted_to_kilometres(self) -> None:
         expected = {
             50.0: 0.05,

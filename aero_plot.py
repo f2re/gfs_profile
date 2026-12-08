@@ -362,7 +362,7 @@ def _card(ax, x: float, y: float, w: float, h: float, title: str, value: str, no
     )
     ax.text(x + 0.018, y + h - 0.035, title, ha="left", va="top", fontsize=8.0, color=METEO.muted_text, fontweight="bold", clip_on=True)
     ax.text(x + 0.018, y + h * 0.51, value, ha="left", va="center", fontsize=12, color=METEO.axis_text, fontweight="bold", clip_on=True)
-    ax.text(x + 0.018, y + 0.022, fill(note, width=24), ha="left", va="bottom", fontsize=7.1, color=METEO.muted_text, linespacing=1.05, clip_on=True)
+    ax.text(x + 0.018, y + 0.014, fill(note, width=34), ha="left", va="bottom", fontsize=7.1, color=METEO.muted_text, linespacing=1.05, clip_on=True)
 
 
 def _plot_index_cards(ax, df, diag, layers) -> None:

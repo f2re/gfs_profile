@@ -367,7 +367,7 @@ def _read_cloudgram_cell(
             ),
         )
         acpcp = _mm_from_kgm2(acpcp_value)
-        conv_interval = float(acpcp_interval or requested_interval)
+        conv_interval = float(acpcp_interval) if acpcp_interval is not None and acpcp_interval > 0 else None
         cprat = _mmh_from_prate(
             scalar_from_datasets(datasets, ("cprat",), type_of_level=("surface",), step_types=("instant",))
         )
@@ -397,7 +397,10 @@ def _read_cloudgram_cell(
             missing.add(name)
     if ceiling is None and not _is_no_ceiling_value(ceiling_source):
         missing.add("ceiling_agl")
-    cb = _cb_score(cape, cin, acpcp, conv_cloud, cprat, conv_interval)
+    # Preserve the established fallback calculation while keeping an unknown
+    # source interval explicit; quality must not mistake the requested step
+    # for a verified accumulation period.
+    cb = _cb_score(cape, cin, acpcp, conv_cloud, cprat, conv_interval or requested_interval)
     phenomena = _phenomena(apcp, precip_type, cb, visibility)
     hazard, hazard_text = _hazard_score(cb, apcp if precip_interval is not None else None, ceiling, visibility, phenomena, precip_interval)
     valid_time = run.run_datetime_utc + timedelta(hours=lead_hour)

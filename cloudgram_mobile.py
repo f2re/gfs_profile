@@ -11,7 +11,7 @@ from product_visual_style import PAPER, INK, MUTED, MISSING, DIVIDER, RISK_TINTS
 from time_blocks import utc_day_blocks
 from wind_visual import contrasting_ink
 from forecast_presentation import forecast_run_label, surface_phenomenon_label, missing_fields_label
-from route_data_quality import surface_data_quality
+from route_data_quality import surface_data_quality, convection_data_quality
 
 MOBILE_MAX_COLUMNS = 6
 RENDER_VERSION = "cloudgram_mobile_ru_v2"
@@ -49,8 +49,9 @@ def mobile_cell(key, cell, simple=False):
         return bg,("≈" if cell.precip_source == "instant_rate_estimate" else "")+precip_amount_text(cell.precip_mm)
     if key=="cb":
         n=int(cell.cb_score)
-        known=finite(cell.cape_jkg) or finite(cell.conv_precip_mm) or finite(cell.conv_precip_rate_mmh)
-        return (("#EEE5FF" if n>=2 else "#F5F2FA" if n==1 else "#FFFFFF"),str(n)) if known else (MISSING,"н/д")
+        quality=convection_data_quality(cell)
+        label=str(n)+("" if quality["complete"] else "*")
+        return (("#EEE5FF" if n>=2 else "#F5F2FA" if n==1 else "#FFFFFF"),label) if quality["available"] else (MISSING,"н/д")
     bg,label,_=_pro_cell(CloudgramRow(key,"",""),cell)
     if key=="vis" and finite(cell.visibility_km) and 0<=cell.visibility_km<1:
         # Preserve 50/100/200 m distinctions; do not round to 0.1 km.
@@ -89,7 +90,7 @@ def render_mobile_cloudgram(data, *, simple=False):
         fig.text(.045,.873,forecast_run_label(data.run),fontsize=10.5,color=MUTED,va="top")
         fig.text(.045,.847,f"+{data.leads[0]}…+{data.leads[-1]} ч от расчёта · узел {data.grid_lat:.2f}°, {data.grid_lon:.2f}°",
                  fontsize=10.2,color=MUTED,va="top")
-        ax=fig.add_axes([.246,.177,.727,.625])
+        ax=fig.add_axes([.225,.177,.748,.625])
         ax.set_xlim(-.5,n-.5);ax.set_ylim(edges[-1],-1.7);ax.set_axis_off()
         for day,start,end in utc_day_blocks(data.cells):
             ax.text((start+end)/2,-1.30,day,ha="center",va="center",fontsize=12,weight="bold",color=INK)
@@ -114,7 +115,7 @@ def render_mobile_cloudgram(data, *, simple=False):
                     continue
                 bg,txt=mobile_cell(key,c,simple)
                 ax.add_patch(Rectangle((x-.48,y-half+.04),.96,2*half-.08,facecolor=bg,edgecolor=PAPER,lw=.6))
-                ax.text(x,y,txt,ha="center",va="center",fontsize=(10.4 if n<=5 else 9.7) if key=="phen" else 12.2 if n<=5 else 11.4,
+                ax.text(x,y,txt,ha="center",va="center",fontsize=(9.4 if n<=5 else 8.4) if key=="phen" else 12.2 if n<=5 else 11.4,
                         color=contrasting_ink(bg),weight="bold" if key in {"hazard","vis","ceiling"} else "medium")
             if key in {"hazard","ceiling","interval","low","layers"}:
                 ax.plot([-.5,n-.5],[y+half,y+half],color=DIVIDER,lw=.7,zorder=4)

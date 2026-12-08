@@ -37,6 +37,12 @@ def _field(name: str, value, *, short_name: str, type_of_level: str, step_type: 
 
 
 class GfsSubsetSelectorTests(unittest.TestCase):
+    def test_nonfinite_scalar_fields_remain_missing(self) -> None:
+        for value in (float("nan"), float("inf"), -float("inf")):
+            datasets = [_field("vis", value, short_name="vis", type_of_level="surface")]
+            self.assertIsNone(scalar_from_datasets(datasets, ("vis",), type_of_level=("surface",)))
+            self.assertEqual(scalar_from_datasets(datasets, ("vis",), default=-1, type_of_level=("surface",)), -1)
+
     def test_type_of_level_prevents_total_cloud_from_becoming_convective_cloud(self) -> None:
         total = _field("tcc_total", 95.0, short_name="tcc", type_of_level="atmosphere")
         convective = _field("tcc_conv", 15.0, short_name="tcc", type_of_level="convectiveCloudLayer")

@@ -360,7 +360,7 @@ def render_route_page(data,indices,*,kind="core",top=ROUTE_DOMAIN_TOP_GPM,page=1
                 "Прибытие — по скорости; прогноз — ближайший срок GFS.",
                 "Высота над рельефом модели; потолок облаков — над землёй.",
                 "Облед. — обледенение; болт. — болтанка; баллы 0–3.",
-                "Пусто — нет сигнала; ×/?/н/д — нет данных; серое — вне слоя.",
+                "Пусто — нет сигнала; ×/?/н/д — нет данных; серое — нет покрытия.",
                 "Риск: весь слой 0–4 км + поверхность; * — неполные данные.",
                 "Север ↑; стрелка — куда дует, градусы — откуда; ○ — штиль.",
             )
@@ -411,7 +411,8 @@ def render_route_overview(data,page_count,*,archive_present=True):
             vv=[data.waypoints[j].surface.visibility_km for j in group if _finite(getattr(data.waypoints[j].surface,"visibility_km",None))]
             vis=_fmt(min(vv),".2f") if vv else "?"
             ceiling=route_ceiling_text(data.waypoints[j].surface for j in group)
-            fig.text(.06,y,f"{a.distance_km:.0f}–{b.distance_km:.0f} км · {len(group)} точек",fontsize=14,weight="bold",color=INK,va="top")
+            distance=(f"{a.distance_km:.0f} км" if len(group)==1 else f"{a.distance_km:.0f}–{b.distance_km:.0f} км")
+            fig.text(.06,y,f"{distance} · точки: {len(group)}",fontsize=14,weight="bold",color=INK,va="top")
             fig.text(.94,y,f"Балл {risk}",fontsize=13,weight="bold",color=INK,ha="right",va="top",
                      bbox={"boxstyle":"round,pad=.25","fc":RISK[max(0,min(3,grade))] if known_grades else GREY,"ec":"none"})
             fig.text(.06,y-.030,f"Ветер до {vmax} м/с · видимость от {vis} км",fontsize=11.4,color=INK,va="top")

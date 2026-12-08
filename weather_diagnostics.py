@@ -8,7 +8,7 @@ DASH = "—"
 def visibility_km(value: float | None) -> float | None:
     """Convert the GFS ``VIS`` field from metres to kilometres."""
 
-    if value is None:
+    if value is None or not math.isfinite(float(value)):
         return None
     return max(0.0, float(value)) / 1000.0
 

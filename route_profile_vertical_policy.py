@@ -125,7 +125,7 @@ def point_risk_reasons(data: Any, point_index: int) -> tuple[str, ...]:
     visibility = getattr(surface, "visibility_km", None)
     ceiling = getattr(surface, "ceiling_m", None)
     precip_rate = _precip_equivalent_rate(surface)
-    if visibility is not None and float(visibility) < 5.0:
+    if phenomena != "FG" and visibility is not None and float(visibility) < 5.0:
         reasons.append("видимость <5 км")
     if ceiling is not None and float(ceiling) < 1000.0:
         reasons.append("облачный потолок <1000 м над землёй")

@@ -38,6 +38,9 @@ class RouteProfileRenderPngTests(unittest.TestCase):
                 cape_jkg=1500.0 if storm else 0.0,
                 cin_jkg=-30.0,
                 conv_precip_mm=1.0 if storm else 0.0,
+                conv_precip_interval_hours=3.0,
+                conv_precip_rate_mmh=3.0 if storm else 0.0,
+                convective_cloud_pct=40.0 if storm else 0.0,
                 visibility_km=7.0 if storm else 20.0,
                 ceiling_m=800.0 if storm else 3500.0,
             )

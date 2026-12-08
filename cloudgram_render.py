@@ -19,7 +19,7 @@ from plot_style import METEO, add_footer, apply_meteo_rcparams, style_axis
 from time_guides_plot import draw_utc_day_guides
 from forecast_presentation import forecast_run_label, surface_phenomenon_label, missing_fields_label
 from product_visual_style import interval_text
-from route_data_quality import surface_data_quality
+from route_data_quality import surface_data_quality, convection_data_quality
 
 
 PRO_ROWS = tuple(
@@ -103,6 +103,9 @@ def _write_grid(data: CloudgramData, rows, cell_func, *, title: str, footer: str
                 if row.key in {"hazard", "hazard_simple"}:
                     quality = surface_data_quality(cell)
                     text = str(cell.hazard_score) + ("" if quality["complete"] else "*") if quality["available"] else "н/д"
+                if row.key == "cb":
+                    quality = convection_data_quality(cell)
+                    text = str(cell.cb_score) + ("" if quality["complete"] else "*") if quality["available"] else "н/д"
                 line_width = 1.05 if row.key in {"hazard", "hazard_simple"} else 0.75
                 ax.add_patch(Rectangle((x - 0.5, y - 0.5), 1, 1, facecolor=facecolor, edgecolor="#FFFFFF", linewidth=line_width))
                 if text.startswith("icon:"):

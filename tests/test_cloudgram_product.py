@@ -72,6 +72,31 @@ class CloudgramProductTests(unittest.TestCase):
     def test_default_leads_are_three_hourly_to_72(self) -> None:
         self.assertEqual(cloudgram_leads(0, 12, 3), [0, 3, 6, 9, 12])
 
+    def test_unknown_convective_interval_is_not_replaced_in_source_metadata(self) -> None:
+        from cloudgram_product import _read_cloudgram_cell
+        from gfs_core import GfsRun
+        from route_data_quality import convection_data_quality
+        with patch("cloudgram_product.download_gfs_subset_to_disk", return_value=("subset.grib", 55, 37)), \
+             patch("cloudgram_product.open_grib_datasets", return_value=[]), \
+             patch("cloudgram_product._selected_scalar", side_effect=[(1.0, 3.0), (.6, None)]):
+            cell, _, _, _ = _read_cloudgram_cell(GfsRun("20261207", "12"), 24, 55, 37, duration_hours=3)
+        self.assertEqual(cell.conv_precip_mm, .6)
+        self.assertIsNone(cell.conv_precip_interval_hours)
+        self.assertFalse(convection_data_quality(cell)["complete"])
+
+    def test_missing_grib_visibility_does_not_create_low_visibility_signal(self) -> None:
+        from cloudgram_product import _read_cloudgram_cell
+        from gfs_core import GfsRun
+        from route_data_quality import surface_data_quality
+        datasets = [_scalar_dataset("vis", np.nan, short_name="vis", type_of_level="surface")]
+        with patch("cloudgram_product.download_gfs_subset_to_disk", return_value=("subset.grib", 55, 37)), \
+             patch("cloudgram_product.open_grib_datasets", return_value=datasets):
+            cell, _, _, missing = _read_cloudgram_cell(GfsRun("20261207", "12"), 24, 55, 37)
+        self.assertIsNone(cell.visibility_km)
+        self.assertEqual(cell.phenomena, "—")
+        self.assertIn("visibility", missing)
+        self.assertFalse(surface_data_quality(cell)["available"])
+
     def test_cloudgram_is_limited_to_120_hours(self) -> None:
         with self.assertRaises(GfsProfileError):
             cloudgram_leads(0, 123, 3)

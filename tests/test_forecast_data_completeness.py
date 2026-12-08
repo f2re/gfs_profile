@@ -12,12 +12,30 @@ import pandas as pd
 
 from diagnostic_profile import add_profile_diagnostics
 from weather_diagnostics import weather_code
-from route_data_quality import diagnostic_known_masks, route_point_quality, route_risk_text
+from route_data_quality import diagnostic_known_masks, route_point_quality, route_risk_text, surface_data_quality
 from vertical_coordinates import ModelSurface
 import test_diagnostic_profile as fixtures
 
 
 class ForecastDataCompletenessTests(unittest.TestCase):
+    def test_missing_convective_field_cannot_be_complete_when_it_changes_score(self):
+        from weather_diagnostics import thunder_score
+        surface = SimpleNamespace(visibility_km=10.0, ceiling_m=2000.0, precip_mm=1.0,
+            precip_interval_hours=1.0, precip_source="accumulation", cape_jkg=1500.0,
+            cin_jkg=-20.0, conv_precip_mm=.6, conv_precip_interval_hours=1.0,
+            conv_precip_rate_mmh=0.0, convective_cloud_pct=None, phenomena="RA")
+        self.assertEqual(thunder_score(1500, -20, .6, None, 0.0), 2)
+        self.assertFalse(surface_data_quality(surface)["complete"])
+        self.assertIn("конвекция", surface_data_quality(surface)["missing"])
+        surface.convective_cloud_pct = 30.0
+        self.assertEqual(thunder_score(1500, -20, .6, 30, 0.0), 3)
+        self.assertTrue(surface_data_quality(surface)["complete"])
+        for field in ("conv_precip_rate_mmh", "conv_precip_interval_hours", "cin_jkg"):
+            partial = SimpleNamespace(**dict(vars(surface), **{field: None}))
+            self.assertFalse(surface_data_quality(partial)["complete"], field)
+        surface.cape_layer = "surface fallback"
+        self.assertFalse(surface_data_quality(surface)["complete"])
+
     @staticmethod
     def _native_route():
         import test_route_profile_render_png as route_fixture
