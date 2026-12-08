@@ -75,6 +75,7 @@ def surface_data_quality(surface):
     # A diagnosed positive phenomenon is still evidence when other fields lack coverage.
     available |= str(getattr(surface, "phenomena", "—") or "—") != "—"
     available |= _finite(getattr(surface, "precip_rate_mmh", None))
+    available |= convection_data_quality(surface)["available"]
     return {"complete": not missing, "available": bool(available), "missing": missing}
 
 

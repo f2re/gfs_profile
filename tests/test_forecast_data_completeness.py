@@ -18,6 +18,20 @@ import test_diagnostic_profile as fixtures
 
 
 class ForecastDataCompletenessTests(unittest.TestCase):
+    def test_partial_positive_convection_remains_visible_when_other_surface_fields_are_missing(self):
+        from cloudgram_mobile import mobile_cell
+        from weather_diagnostics import thunder_score
+        surface = SimpleNamespace(visibility_km=None, ceiling_m=None, precip_mm=None,
+            precip_rate_mmh=None, precip_interval_hours=None, cape_jkg=1500.0, cin_jkg=-20.0,
+            conv_precip_mm=.6, conv_precip_interval_hours=1.0, conv_precip_rate_mmh=0.0,
+            convective_cloud_pct=None, phenomena="—", hazard_score=2,
+            cb_score=thunder_score(1500, -20, .6, None, 0.0))
+        self.assertEqual(surface.cb_score, 2)
+        self.assertTrue(surface_data_quality(surface)["available"])
+        self.assertFalse(surface_data_quality(surface)["complete"])
+        self.assertEqual(mobile_cell("hazard", surface)[1], "2*")
+        self.assertEqual(mobile_cell("cb", surface)[1], "2*")
+
     def test_missing_convective_field_cannot_be_complete_when_it_changes_score(self):
         from weather_diagnostics import thunder_score
         surface = SimpleNamespace(visibility_km=10.0, ceiling_m=2000.0, precip_mm=1.0,
