@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 import xarray as xr
@@ -49,6 +50,25 @@ def _layer_dataset(variable: str, values, *, short_name: str):
 
 
 class CloudgramProductTests(unittest.TestCase):
+    def test_missing_accumulation_is_explicitly_estimated_from_rate(self) -> None:
+        from cloudgram_product import _read_cloudgram_cell
+        from gfs_core import GfsRun
+        from cloudgram_mobile import mobile_cell, mobile_rows
+        from route_data_quality import surface_data_quality
+        from types import SimpleNamespace
+        # Only real field semantics are provided: instantaneous 2 mm/h, no APCP.
+        datasets = [_scalar_dataset("prate", 2 / 3600, short_name="prate", type_of_level="surface")]
+        with patch("cloudgram_product.download_gfs_subset_to_disk", return_value=("subset.grib", 55, 37)), \
+             patch("cloudgram_product.open_grib_datasets", return_value=datasets):
+            cell, _, _, _ = _read_cloudgram_cell(GfsRun("20261207", "12"), 24, 55, 37, duration_hours=3)
+        self.assertEqual(cell.precip_mm, 6)
+        self.assertEqual(cell.precip_rate_mmh, 2)
+        self.assertEqual(cell.precip_source, "instant_rate_estimate")
+        self.assertEqual(mobile_cell("precip", cell)[1], "≈6.0")
+        self.assertEqual(mobile_cell("interval", cell)[1], "≈3")
+        self.assertIn("interval", dict(mobile_rows(SimpleNamespace(cells=[cell]))))
+        self.assertFalse(surface_data_quality(cell)["complete"])
+
     def test_default_leads_are_three_hourly_to_72(self) -> None:
         self.assertEqual(cloudgram_leads(0, 12, 3), [0, 3, 6, 9, 12])
 

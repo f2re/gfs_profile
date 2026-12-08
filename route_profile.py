@@ -267,7 +267,7 @@ def build_route_profile_data(
         if progress_callback:
             progress_callback({
                 "stage": "route_step",
-                "message": f"точка {point_index + 1}/{n_points} · {distance_km:.0f} км · ETA +{lead_hour} ч",
+                "message": f"Точка {point_index + 1}/{n_points} · {distance_km:.0f} км · прогноз +{lead_hour} ч от расчёта GFS",
                 "index": point_index + 1,
                 "total": n_points,
                 "lead_hour": lead_hour,
@@ -379,6 +379,8 @@ def build_route_profile_data(
 
 
 def route_summary(data: RouteProfileData) -> str:
+    from forecast_presentation import forecast_run_label, forecast_valid_range_label, route_eta, run_datetime
+
     counts = {score: int(np.sum(data.point_risk == score)) for score in range(4)}
     worst_points = [point for point in data.waypoints if point.risk_score == data.max_risk]
     worst = worst_points[0] if worst_points else data.waypoints[0]
@@ -386,17 +388,45 @@ def route_summary(data: RouteProfileData) -> str:
     unknown_ceiling = sum(surface_ceiling(getattr(point, "surface", None)).status == "unknown" for point in data.waypoints)
     coverage_note = f"ВНГО: нет данных в {unknown_ceiling}/{len(data.waypoints)} точках\n" if unknown_ceiling else ""
     terrain_info = route_terrain_metadata(data)
+    risk_text = f"{data.max_risk}/3"
+    missing_count = 0
     if terrain_info:
         coverage_note += f"0–4000 гп.м над рельефом модели + приземные поля; {terrain_info['in_domain_cells']} нативных узлов\n"
         if terrain_info["points_without_domain_nodes"]:
             coverage_note += f"Нет вертикального покрытия: {terrain_info['points_without_domain_nodes']} точек\n"
+        from route_data_quality import route_point_quality
+        quality = [route_point_quality(data, index) for index in range(len(data.waypoints))]
+        incomplete = sum(not item["complete"] for item in quality)
+        known_points = np.array([item["available"] for item in quality], dtype=bool)
+        counts = {score: int(np.sum((data.point_risk == score) & known_points)) for score in range(4)}
+        missing_count = int(np.count_nonzero(~known_points))
+        if not known_points.any():
+            risk_text = "нет данных"
+        if incomplete:
+            coverage_note += f"Оценка неполная: {incomplete} из {len(data.waypoints)} точек; балл по доступным данным.\n"
+    departure = run_datetime(data.run) + timedelta(hours=float(data.departure_lead))
+    arrival = route_eta(data)
+    valid_times = [point.valid_time_utc for point in data.waypoints if getattr(point, "valid_time_utc", None) is not None]
+    forecast_line = (forecast_valid_range_label(min(valid_times), max(valid_times)) + "\n" if valid_times else "")
+    coordinates = ""
+    if all(hasattr(point, name) for point in (data.origin, data.destination) for name in ("lat", "lon")):
+        coordinates = (f"Точки: {data.origin.lat:.3f}, {data.origin.lon:.3f} → {data.destination.lat:.3f}, {data.destination.lon:.3f}\n"
+                       "Координаты расчётных узлов GFS по маршруту — в CSV.\n")
+    if data.max_risk == 0:
+        reasons = "сигналы по доступным показателям не выявлены"
+    if risk_text == "нет данных":
+        reasons = "недостаточно данных для оценки"
     return (
         f"✈️ GFS 0.25 · маршрутный профиль · {'Профи' if data.mode == 'pro' else 'Простой'}\n"
         f"🧭 {data.origin.label} → {data.destination.label}\n"
-        f"🕒 run {data.run.date} {data.run.cycle}Z · вылет +{data.departure_lead} ч · прибытие около +{data.arrival_lead} ч\n"
+        f"{coordinates}{forecast_run_label(data.run)}\n"
+        f"🕒 Вылет: {departure:%d.%m.%Y %H:%M} UTC · +{data.departure_lead} ч от расчёта\n"
+        f"Расчётное прибытие: {arrival:%d.%m.%Y %H:%M} UTC\n"
+        f"{forecast_line}"
         f"📏 {data.total_distance_km:.0f} км · {data.duration_hours:.1f} ч · {data.speed_kmh} км/ч · точек {len(data.waypoints)}\n"
-        f"🚦 {risk_label(data.max_risk)} · худший участок около {worst.distance_km:.0f} км: {reasons}\n"
-        f"🟢/🟡/🟠/🔴 точек: {counts[0]}/{counts[1]}/{counts[2]}/{counts[3]}\n"
+        "Время пути = расстояние / заданная скорость; для каждой точки выбран ближайший доступный срок GFS.\n"
+        f"🚦 Максимальный балл по доступным данным: {risk_text} · около {worst.distance_km:.0f} км: {reasons}\n"
+        f"Точек с баллом 0/1/2/3: {counts[0]}/{counts[1]}/{counts[2]}/{counts[3]} · без оценки: {missing_count}\n"
         f"{coverage_note}"
         "GFS data"
     )
@@ -431,6 +461,7 @@ def route_terrain_metadata(data):
 
 
 def route_csv_text(data: RouteProfileData) -> str:
+    from route_data_quality import diagnostic_known_masks, route_point_quality
     output = StringIO()
     writer = csv.writer(output)
     writer.writerow([
@@ -440,11 +471,17 @@ def route_csv_text(data: RouteProfileData) -> str:
         "cb_score", "route_risk_score", "route_risk_label", "risk_reasons", "ceiling_status",
         "level_status", "height_above_model_surface_gpm", "surface_zg_gpm", "surface_pressure_hpa",
         "route_domain_status",
+        "icing_known", "turbulence_known", "route_risk_complete", "route_missing_fields", "arrival_utc",
+        "route_risk_available", "icing_method", "surface_precip_source",
     ])
     for point in data.waypoints:
+        known = diagnostic_known_masks(data, point.index)
+        quality = route_point_quality(data, point.index)
         ceiling = surface_ceiling(point.surface)
         terrain = getattr(point, "terrain", None)
         for level_index, level in enumerate(data.levels_hpa):
+            profile = getattr(point, "profile", None)
+            row = native_level_row(profile, level) if profile is not None else None
             height = data.height_m[level_index, point.index]
             status = level_status(terrain, level, height if np.isfinite(height) else None)
             height_agl = height - terrain.surface.zg_gpm if terrain is not None and status == "present" else np.nan
@@ -464,15 +501,15 @@ def route_csv_text(data: RouteProfileData) -> str:
                 _csv_value(data.humidity_pct[level_index, point.index], 0),
                 _csv_value(data.wind_speed_ms[level_index, point.index], 1),
                 _csv_value(data.wind_dir_deg[level_index, point.index], 0),
-                int(data.icing_score[level_index, point.index]) if status == "present" else "",
-                int(data.turbulence_score[level_index, point.index]) if status == "present" else "",
+                int(data.icing_score[level_index, point.index]) if status == "present" and known["icing"][level_index] else "",
+                int(data.turbulence_score[level_index, point.index]) if status == "present" and known["turbulence"][level_index] else "",
                 point.surface.phenomena,
                 "" if point.surface.visibility_km is None else f"{point.surface.visibility_km:.1f}",
                 "" if ceiling.agl_m is None else f"{ceiling.agl_m:.0f}",
                 "" if point.surface.cape_jkg is None else f"{point.surface.cape_jkg:.0f}",
                 point.surface.cb_score,
-                point.risk_score,
-                risk_label(point.risk_score, short=True),
+                point.risk_score if quality["available"] else "",
+                risk_label(point.risk_score, short=True) if quality["available"] else "нет данных",
                 "; ".join(point.risk_reasons),
                 ceiling.status,
                 status,
@@ -481,6 +518,14 @@ def route_csv_text(data: RouteProfileData) -> str:
                 _csv_value(terrain.surface.pressure_hpa, 4) if terrain is not None else "",
                 ("outside" if status == "below_ground" else ("inside" if 0 <= height_agl <= ROUTE_DOMAIN_TOP_GPM else "outside")
                  if np.isfinite(height_agl) else "unknown"),
+                bool(status == "present" and known["icing"][level_index]),
+                bool(status == "present" and known["turbulence"][level_index]),
+                quality["complete"],
+                "; ".join(quality["missing"]),
+                (data.run.run_datetime_utc + timedelta(hours=data.departure_lead + point.elapsed_hours)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                quality["available"],
+                row.get("icing_proxy_source", "") if row is not None else "",
+                getattr(point.surface, "precip_source", "accumulation"),
             ])
     return output.getvalue()
 

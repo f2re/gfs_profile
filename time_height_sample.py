@@ -13,6 +13,7 @@ from route_profile_mobile import _axis, _node_labels, POINTS_PER_PAGE
 from windgram_product import build_windgram_data, windgram_matrices
 from wind_visual import draw_wind_scale, WIND_VISUAL_VERSION
 from product_visual_style import PAPER, INK, MUTED
+from forecast_presentation import forecast_run_label
 
 
 def render_time_height(data,point,path,top=4000):
@@ -33,15 +34,16 @@ def render_time_height(data,point,path,top=4000):
     view=SimpleNamespace(wind_speed_ms=speed,wind_dir_deg=direction,u_wind_ms=u,v_wind_ms=v,
                          temperature_c=temp,humidity_pct=rh,levels_hpa=data.levels_hpa)
     valid={cell.lead_hour:cell.valid_time_utc for cell in data.cells}
-    labels=[valid[lead].strftime("%d/%HZ")+"\n+"+str(lead) for lead in data.leads]
+    labels=[valid[lead].strftime("%d.%m\n%H:%M")+"\n+"+str(lead)+" ч" for lead in data.leads]
     indices=tuple(range(len(data.leads)))
     apply_meteo_rcparams(plt)
     fig=plt.figure(figsize=(5.6,10.1),dpi=200,facecolor=PAPER)
     try:
         fig.text(.045,.975,"ВРЕМЯ × ВЫСОТА",fontsize=13,weight="bold",color="#39576B",va="top")
         fig.text(.045,.94,str(point.label)[:38],fontsize=20,weight="bold",color="#182838",va="top")
-        fig.text(.045,.898,f"GFS {data.run.date} {data.run.cycle}Z · +{data.leads[0]}…+{data.leads[-1]} ч",fontsize=11.5,color="#182838",va="top")
-        fig.text(.045,.87,f"0–{top/1000:g} км над рельефом модели (ΔZg)",fontsize=12,weight="bold",color="#182838",va="top")
+        fig.text(.045,.898,forecast_run_label(data.run),fontsize=10.8,color=INK,va="top")
+        fig.text(.045,.870,f"Прогноз: +{data.leads[0]}…+{data.leads[-1]} ч от расчёта · UTC",fontsize=11.2,color=INK,va="top")
+        fig.text(.045,.842,f"0–{top/1000:g} км над рельефом модели · узел {data.grid_lat:.2f}°, {data.grid_lon:.2f}°",fontsize=10.7,color=MUTED,va="top")
         gs=fig.add_gridspec(2,1,left=.159,right=.973,top=.795,bottom=.155,hspace=.22)
         for row,kind,title in ((0,"wind","Ветер, м/с"),(1,"rh","Относительная влажность, %")):
             ax=fig.add_subplot(gs[row])
@@ -49,8 +51,8 @@ def render_time_height(data,point,path,top=4000):
             _node_labels(ax,view,indices,heights,top,kind,True)
             if kind=="wind":
                 draw_wind_scale(ax)
-        fig.text(.045,.088,"День/час UTC · +ч; числа — нативные узлы.",fontsize=11,color=INK)
-        fig.text(.045,.062,"Север ↑ · перенос по карте; dd° — откуда.",fontsize=10.6,color=INK)
+        fig.text(.045,.088,"Столбец — дата и время прогноза UTC; +ч от расчёта.",fontsize=10.4,color=INK)
+        fig.text(.045,.062,"Север ↑ · стрелка — куда, градусы — откуда дует.",fontsize=10.4,color=INK)
         fig.text(.045,.036,"○ штиль · ?/— н/д · серое — нет покрытия.",fontsize=10.8,color=INK)
         fig.text(.045,.010,"GFS data · исследовательский формат",fontsize=10.5,color=MUTED)
         fig.savefig(path,dpi=200,facecolor=fig.get_facecolor())

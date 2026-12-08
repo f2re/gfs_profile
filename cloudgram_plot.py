@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ceiling_status import surface_ceiling
+from forecast_presentation import surface_phenomenon_label
 from cloudgram_product import CloudgramCell, CloudgramData
 from plot_style import (
     METEO,
@@ -29,11 +30,11 @@ class CloudgramRow:
 
 
 PRO_ROWS = (
-    CloudgramRow("cloud_layers", "Облачность", "H/M/L + общ.%"),
+    CloudgramRow("cloud_layers", "Облачность", "верх/сред/низ + всего, %"),
     CloudgramRow("precip", "Осадки", "мм"),
     CloudgramRow("phen", "Явления", ""),
     CloudgramRow("vis", "Видимость", "км"),
-    CloudgramRow("ceiling", "ВНГО", "м"),
+    CloudgramRow("ceiling", "Потолок облаков", "м над землёй"),
     CloudgramRow("cb", "Грозовой\nриск", "0–3"),
     CloudgramRow("hazard", "Опасность", "0–4"),
 )
@@ -287,8 +288,8 @@ def _pro_cell(row: CloudgramRow, cell: CloudgramCell):
         return cmap(norm(value)), _precip_text(value), value_text_color(value, param="precip")
 
     if row.key == "phen":
-        text = cell.phenomena or "—"
-        return PRECIP_TYPE_COLORS.get(text, "#F8FAFC"), text, METEO.axis_text
+        code = cell.phenomena or "—"
+        return PRECIP_TYPE_COLORS.get(code, "#F8FAFC"), surface_phenomenon_label(cell, compact=True), METEO.axis_text
 
     if row.key == "vis":
         value = cell.visibility_km

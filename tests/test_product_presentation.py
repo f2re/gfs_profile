@@ -23,7 +23,7 @@ class ProductPresentationTests(unittest.TestCase):
         result = SimpleNamespace(dataframe=frame, valid_time_utc=datetime(2026, 12, 8, tzinfo=timezone.utc))
         text = _diagnostic_text(result, data)
         self.assertIn("на рисунке 24.6 м/с / 300 гПа", text)
-        self.assertIn("Вне рисунка: Vmax 63.4 м/с / 1 гПа", text)
+        self.assertIn("Вне рисунка: макс. ветер 63.4 м/с / 1 гПа", text)
         self.assertEqual(len(frame), 5)
 
     def test_profile_handles_missing_wind(self):

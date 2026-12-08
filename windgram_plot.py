@@ -24,6 +24,7 @@ from windgram_product import WindgramData, normalize_windgram_param, windgram_ma
 from wind_visual import (add_direction_symbol, wind_speed_label, wind_palette, contrasting_ink, wind_flow_unit, draw_wind_scale)
 from product_visual_style import PAPER, INK, MUTED, MISSING, DIVIDER
 from time_blocks import utc_day_blocks
+from forecast_presentation import forecast_run_label
 
 PARAM_TITLES = {
     "wind": "скорость ветра V",
@@ -159,17 +160,22 @@ def _write_short_windgram(data, selected_param):
         if selected_param=="wind":
             scale_ax=fig.add_axes([.55,.957,.42,.021]); scale_ax.set_axis_off()
             draw_wind_scale(scale_ax,start=0.,end=1.,bottom=.03,height=.24,label_y=.32)
-        fig.text(.045,.943,f"{data.model_label} · {data.run.date} {data.run.cycle}Z",fontsize=14.4,weight="bold",color=INK,va="top")
-        fig.text(.045,.912,f"Узел {data.grid_lat:.2f}°, {data.grid_lon:.2f}° · UTC · +{data.leads[0]}…+{data.leads[-1]} ч",fontsize=10.8,color=INK,va="top")
-        ax=fig.add_axes([.229,.142,.743,.715])
+        place=data.location_name or f"Точка {data.requested_lat:.2f}°, {data.requested_lon:.2f}°"
+        fig.text(.045,.943,place[:42],fontsize=18,weight="bold",color=INK,va="top")
+        first=data.run.run_datetime_utc+timedelta(hours=data.leads[0])
+        last=data.run.run_datetime_utc+timedelta(hours=data.leads[-1])
+        fig.text(.045,.912,f"Прогноз: {first:%d.%m %H:%M} — {last:%d.%m %H:%M} UTC",fontsize=11.2,color=INK,va="top")
+        fig.text(.045,.886,forecast_run_label(data.run,model=data.model_label),fontsize=10.2,color=MUTED,va="top")
+        fig.text(.045,.861,f"+{data.leads[0]}…+{data.leads[-1]} ч от расчёта · узел {data.grid_lat:.2f}°, {data.grid_lon:.2f}°",fontsize=10.2,color=MUTED,va="top")
+        ax=fig.add_axes([.229,.142,.743,.671])
         ax.set_xlim(-.5,n-.5);ax.set_ylim(nr-.5,-1.70);ax.set_axis_off()
         for day,start,end in utc_day_blocks(_lead_guide_items(data)):
             ax.text((start+end)/2,-1.46,day,ha="center",va="center",fontsize=12,weight="bold",color=INK)
             if start: ax.plot([start-.5,start-.5],[-1.68,nr-.5],color=DIVIDER,lw=1.2,zorder=5)
         for x,lead in enumerate(data.leads):
             valid=data.run.run_datetime_utc+timedelta(hours=lead)
-            ax.text(x,-.96,valid.strftime("%HZ"),ha="center",va="center",fontsize=12.4,weight="bold",color=INK)
-            ax.text(x,-.64,f"+{lead}",ha="center",va="center",fontsize=10.1,color=MUTED)
+            ax.text(x,-.96,valid.strftime("%H:%M"),ha="center",va="center",fontsize=12.4,weight="bold",color=INK)
+            ax.text(x,-.64,f"+{lead} ч",ha="center",va="center",fontsize=10.1,color=MUTED)
         ax.text(-.59,-1.03,"гПа",ha="right",va="center",fontsize=11.2,color=INK,weight="bold")
         ax.text(-.59,-.65,"Zgср, км",ha="right",va="center",fontsize=10.2,color=MUTED)
         for y,p in enumerate(levels):
@@ -193,8 +199,8 @@ def _write_short_windgram(data, selected_param):
         unit={"wind":"м/с","temp":"°C","rh":"%"}[selected_param]
         fig.text(.045,.108,f"Число — {unit} · Север ↑ · стрелка — перенос по карте.",fontsize=10.8,color=INK)
         fig.text(.045,.081,"○ штиль · ? направление н/д · — нет данных.",fontsize=10.6,color=INK)
-        fig.text(.045,.054,"× под рельефом · Zgср — средняя высота MSL.",fontsize=10.6,color=INK)
-        fig.text(.045,.021,"GFS data" if data.model_label.startswith("GFS") else f"{data.model_label} data",fontsize=10.3,color=MUTED)
+        fig.text(.045,.054,"× под рельефом · Zgср — средняя высота над морем.",fontsize=10.2,color=INK)
+        fig.text(.045,.021,"Время UTC (МСК = UTC + 3 ч) · подробнее: /help",fontsize=10.2,color=MUTED)
         fig.savefig(path,dpi=200,facecolor=PAPER)
         return path
     except Exception:
@@ -246,8 +252,9 @@ def write_windgram_png(data: WindgramData, param: str | None = None) -> Path:
         ax.set_xlabel("Срок прогноза и UTC-время")
         ax.set_ylabel("Изобарический уровень p, гПа / средняя Zg MSL по срокам, км")
         ax.set_title(
-            f"{PARAM_TITLES[selected_param]} · срок × уровень\n{data.run.date} {data.run.cycle}Z · "
-            f"+{data.leads[0]}…+{data.leads[-1]} ч · узел {data.grid_lat:.2f}, {data.grid_lon:.2f}",
+            f"{data.location_name or 'Точка'} · {PARAM_TITLES[selected_param]} · срок × уровень\n"
+            f"{forecast_run_label(data.run,model=data.model_label)} · "
+            f"+{data.leads[0]}…+{data.leads[-1]} ч от расчёта · узел {data.grid_lat:.2f}, {data.grid_lon:.2f}",
             fontsize=10.5,
             fontweight="bold",
             color=METEO.axis_text,

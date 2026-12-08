@@ -8,6 +8,7 @@ from pathlib import Path
 import pandas as pd
 
 from gfs_core import DEFAULT_PROFILE_LEVELS_HPA, ProfileResult
+from forecast_presentation import forecast_run_label, forecast_valid_label
 
 PROFILE_LEVELS_HPA = DEFAULT_PROFILE_LEVELS_HPA
 ISOTHERM_TARGETS_C = (0.0, -10.0, -20.0)
@@ -116,16 +117,19 @@ def _compact_table(result: ProfileResult) -> str:
     return "\n".join(rows)
 
 
-def format_profile_summary(result: ProfileResult) -> str:
+def format_profile_summary(result: ProfileResult, *, point_label: str | None = None) -> str:
     df = result.dataframe
-    run_time = result.run.run_datetime_utc.strftime("%d.%m %HZ")
-    valid_time = result.valid_time_utc.strftime("%d.%m %H:%M UTC")
+    model = "GFS" if result.model_label.startswith("GFS") else result.model_label
+    point = f"{html.escape(point_label)} · " if point_label else ""
 
     lines = [
         f"🌦 <b>{html.escape(result.model_label)}</b> • профиль",
-        f"🕓 {run_time} +{result.lead_hour}ч → {valid_time}",
-        f"📍 {result.requested_lat:.3f},{result.requested_lon:.3f} → ⊞{'GFS' if result.model_label.startswith('GFS') else 'WN3'} {result.grid_lat:.3f},{result.grid_lon:.3f}",
+        html.escape(forecast_run_label(result.run, model=model)),
+        f"🕓 {forecast_valid_label(result.valid_time_utc)} · +{result.lead_hour} ч от расчёта",
+        f"📍 Точка: {point}{result.requested_lat:.3f}, {result.requested_lon:.3f}",
+        f"Узел {html.escape(model)}: {result.grid_lat:.3f}, {result.grid_lon:.3f}",
         f"<pre>{html.escape(_compact_table(result))}</pre>",
+        "T/Td — температура/точка росы; RH — влажность, %.",
     ]
 
     if not df.empty:
@@ -136,16 +140,17 @@ def format_profile_summary(result: ProfileResult) -> str:
         lines.extend(
             [
                 _format_isotherms(result),
-                f"🌬 макс.: {max_wind:.1f} м/с @ {max_wind_level} гПа ({max_wind_height_km:.1f} км MSL)",
+                f"🌬 макс.: {max_wind:.1f} м/с на {max_wind_level} гПа ({max_wind_height_km:.1f} км MSL)",
                 f"📄 уровней: {len(df)}",
             ]
         )
 
     terrain = getattr(result, "terrain", None)
     if terrain is not None:
-        lines.append(f"Рельеф модели: {terrain.surface.zg_gpm:.0f} гп.м · Ps {terrain.surface.pressure_hpa:.1f} гПа · исключено уровней: {len(terrain.excluded_below_ground)}")
+        lines.append(f"Рельеф модели: {terrain.surface.zg_gpm:.0f} гп.м · давление у земли {terrain.surface.pressure_hpa:.1f} гПа · исключено уровней: {len(terrain.excluded_below_ground)}")
     data_label = "GFS data" if result.model_label.startswith("GFS") else f"{result.model_label} data"
-    lines.append(f"{data_label} · Zg MSL · ветер: откуда, °/м/с")
+    lines.append("Zg MSL — геопотенциальная высота над уровнем моря.")
+    lines.append(f"{data_label} · ветер: откуда, °/м/с")
     return "\n".join(lines)
 
 

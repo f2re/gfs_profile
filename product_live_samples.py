@@ -79,8 +79,21 @@ def main():
     out = args.output
     out.mkdir(parents=True, exist_ok=True)
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    source_tree = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], text=True).strip()
+    status_args = ["git", "status", "--porcelain", "--untracked-files=normal", "--", "."]
+    root = Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip())
+    try:
+        output_relative = out.resolve().relative_to(root.resolve()).as_posix()
+    except ValueError:
+        output_relative = None
+    if output_relative == ".":
+        parser.error("Output directory must not be the source repository root")
+    if output_relative:
+        status_args.append(":(exclude)" + output_relative)
+    workspace_dirty = bool(subprocess.check_output(status_args, text=True).strip())
     (out / "provenance.json").write_text(json.dumps({
-        "git_head": head, "generated_utc": datetime.now(timezone.utc).isoformat(),
+        "git_head": head, "git_tree": source_tree, "workspace_dirty": workspace_dirty,
+        "generated_utc": datetime.now(timezone.utc).isoformat(),
         "group": args.group, "input": "live model data only; not observations",
         "source": "NOMADS for GFS-native services; meteogram uses configured GFS provider",
     }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -122,6 +135,7 @@ def main():
             ("icing_godske_sum", lambda: icing("godske_sum")),
             ("route_pro", lambda: build_route_product_result(MOSCOW, TULA, 24, mode="pro", spatial_step_km=50, run=run, progress_callback=progress)),
             ("route_simple", lambda: build_route_product_result(MOSCOW, TULA, 24, mode="simple", spatial_step_km=50, run=run, progress_callback=progress)),
+            ("route_overview", lambda: build_route_product_result(MOSCOW, TULA, 24, mode="pro", spatial_step_km=25, run=run, progress_callback=progress)),
             ("map", lambda: build_map_product_result(MOSCOW, 24, 24, mode="single", radius_km=100, basemap="basic", run=run, progress_callback=progress)),
         ]
     states = [export(out, name, builder) for name, builder in tasks]

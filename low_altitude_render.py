@@ -63,12 +63,12 @@ def render_mobile_profile(result, rows, zs, ps, path, *, requested_levels, top=4
     speed = rows["wind_speed_ms"].to_numpy(dtype=float)
     valid = np.flatnonzero(np.isfinite(speed))
     try:
-        fig.text(.045,.979,"Нижняя атмосфера",fontsize=20,weight="bold",color=METEO.axis_text,va="top")
+        fig.text(.045,.979,getattr(result,"location_name","") or "Нижняя атмосфера",fontsize=20,weight="bold",color=METEO.axis_text,va="top")
         fig.text(.045,.940,"0–4000 гп.м над модельным рельефом",fontsize=9.1,color=METEO.axis_text,va="top")
-        fig.text(.045,.917,f"GFS 0.25° · узел {result.grid_lat:.2f}°, {result.grid_lon:.2f}°",
+        fig.text(.045,.917,f"Прогноз на {result.valid_time_utc:%d.%m.%Y %H:%M UTC}",
+                 fontsize=10.2,weight="bold",color=METEO.axis_text,va="top")
+        fig.text(.045,.894,f"Расчёт GFS: {result.run.run_datetime_utc:%d.%m %H:%M UTC} · +{result.lead_hour} ч",
                  fontsize=9,color=METEO.muted_text,va="top")
-        fig.text(.045,.894,f"{result.run.run_datetime_utc:%d.%m.%Y %H}Z +{result.lead_hour} → {result.valid_time_utc:%d.%m %H} UTC",
-                 fontsize=8.8,color=METEO.muted_text,va="top")
         if valid.size:
             j = valid[np.argmax(speed[valid])]
             peak = rows.iloc[j]
@@ -113,7 +113,7 @@ def render_mobile_profile(result, rows, zs, ps, path, *, requested_levels, top=4
         ax.plot(rh,heights,"o-",color=METEO.humidity,lw=1.6,ms=3)
         ax.fill_betweenx(heights,0,rh,color=METEO.humidity,alpha=.055)
         ax.set_xlim(0,100);ax.set_xticks([0,50,100])
-        ax.set_title("RH, %",loc="left",fontsize=10.5,weight="bold")
+        ax.set_title("Влажность, %",loc="left",fontsize=10.5,weight="bold")
 
         ax=axes[2]
         values, heights=profile_curve(rows,"wind_speed_ms",requested_levels)
@@ -144,9 +144,9 @@ def render_mobile_profile(result, rows, zs, ps, path, *, requested_levels, top=4
                     ha="center",va="center",clip_on=True)
 
         fig.text(.045,.085,"Север ↑ · стрелка: куда; градусы — откуда.",fontsize=9,color=MUTED)
-        fig.text(.045,.061,"Серое — вне доступных нативных интервалов.",fontsize=8.1,color=METEO.muted_text)
-        fig.text(.045,.037,f"Рельеф Zg {zs:.1f} гп.м · Ps {ps:.1f} гПа",fontsize=8.1,color=METEO.muted_text)
-        fig.text(.045,.013,"GFS data · исследовательский вариант",fontsize=8.1,color=METEO.muted_text)
+        fig.text(.045,.061,"T — температура; Td — точка росы; серое — нет покрытия.",fontsize=8.1,color=METEO.muted_text)
+        fig.text(.045,.037,f"Точка {result.requested_lat:.2f}°, {result.requested_lon:.2f}° → узел {result.grid_lat:.2f}°, {result.grid_lon:.2f}°",fontsize=8.1,color=METEO.muted_text)
+        fig.text(.045,.013,f"GFS · рельеф {zs:.0f} гп.м · давление поверхности {ps:.0f} гПа",fontsize=8.1,color=METEO.muted_text)
         fig.savefig(path,dpi=240,facecolor=METEO.figure_bg)
     finally:
         plt.close(fig)

@@ -126,6 +126,8 @@ def turbulence_proxy_score(shear_ms_per_km: float, gradient_richardson: float | 
     dynamically weak stability; coarse GFS layers cannot resolve all turbulence.
     """
 
+    if not math.isfinite(float(shear_ms_per_km)):
+        return math.nan
     shear = max(0.0, float(shear_ms_per_km))
     ri = float(gradient_richardson) if gradient_richardson is not None else math.nan
     if shear >= 15.0 and math.isfinite(ri) and ri < 0.25:
@@ -164,18 +166,23 @@ def add_profile_diagnostics(frame: pd.DataFrame) -> pd.DataFrame:
         out["temperature_k"].to_numpy(dtype=float),
         out["relative_humidity_pct"].to_numpy(dtype=float),
     )
-    liquid_q = out[list(LIQUID_COLUMNS)].fillna(0.0).sum(axis=1).to_numpy(dtype=float)
-    ice_q = out[list(ICE_COLUMNS)].fillna(0.0).sum(axis=1).to_numpy(dtype=float)
-    hydrometeor_available = out[list(MICROPHYSICS_COLUMNS.values())].notna().any(axis=1).to_numpy(dtype=bool)
-    liquid_available = out[list(LIQUID_COLUMNS)].notna().any(axis=1).to_numpy(dtype=bool)
-    ice_available = out[list(ICE_COLUMNS)].notna().any(axis=1).to_numpy(dtype=bool)
+    # Missing species are not measured zero. Sums of available species are
+    # lower bounds; only complete sets may establish a zero condensate signal.
+    species = out[list(MICROPHYSICS_COLUMNS.values())].replace([np.inf, -np.inf], np.nan).clip(lower=0)
+    liquid_q = species[list(LIQUID_COLUMNS)].fillna(0.0).sum(axis=1).to_numpy(dtype=float)
+    ice_q = species[list(ICE_COLUMNS)].fillna(0.0).sum(axis=1).to_numpy(dtype=float)
+    hydrometeor_available = species.notna().any(axis=1).to_numpy(dtype=bool)
+    liquid_available = species[list(LIQUID_COLUMNS)].notna().any(axis=1).to_numpy(dtype=bool)
+    ice_available = species[list(ICE_COLUMNS)].notna().any(axis=1).to_numpy(dtype=bool)
+    hydrometeor_complete = species.notna().all(axis=1).to_numpy(dtype=bool)
+    liquid_complete = species[list(LIQUID_COLUMNS)].notna().all(axis=1).to_numpy(dtype=bool)
 
     temperature = out["temperature_c"].to_numpy(dtype=float)
     slwc = np.where(liquid_available & (temperature <= 0.5), density * liquid_q * 1000.0, np.nan)
     iwc = np.where(ice_available, density * ice_q * 1000.0, np.nan)
-    liquid_content = np.where(np.isfinite(slwc), np.maximum(0.0, slwc), 0.0)
-    ice_content = np.where(np.isfinite(iwc), np.maximum(0.0, iwc), 0.0)
-    total_condensate = np.where(hydrometeor_available, liquid_content + ice_content, np.nan)
+    # Warm liquid still contributes to cloud condensate, although it is not
+    # supercooled. Preserve available positive mass even in an incomplete set.
+    total_condensate = np.where(hydrometeor_available, density * (liquid_q + ice_q) * 1000.0, np.nan)
 
     out["air_density_kg_m3"] = density
     out["supercooled_liquid_water_content_gm3"] = slwc
@@ -183,18 +190,43 @@ def add_profile_diagnostics(frame: pd.DataFrame) -> pd.DataFrame:
     out["total_condensate_gm3"] = total_condensate
     out["microphysics_available"] = hydrometeor_available
     out["liquid_microphysics_available"] = liquid_available
+    out["microphysics_complete"] = hydrometeor_complete
+    out["liquid_microphysics_complete"] = liquid_complete
 
     spread = temperature - out["dewpoint_c"].to_numpy(dtype=float)
     rh = out["relative_humidity_pct"].to_numpy(dtype=float)
     fallback_cloud = (rh >= 90.0) | ((rh >= 80.0) & (spread <= 2.5))
-    out["cloud_proxy"] = np.where(hydrometeor_available, total_condensate >= 0.001, fallback_cloud)
-    out["cloud_proxy_source"] = np.where(hydrometeor_available, "GFS hydrometeor mixing ratios", "T/RH fallback")
+    thermal_known = np.isfinite(temperature) & np.isfinite(rh)
+    condensate_known = np.isfinite(total_condensate)
+    cloud_from_mass = condensate_known & (total_condensate >= 0.001)
+    full_mass = hydrometeor_complete & condensate_known
+    out["cloud_proxy"] = cloud_from_mass | (~full_mass & thermal_known & fallback_cloud)
+    out["cloud_proxy_known"] = full_mass | cloud_from_mass | thermal_known
+    out["cloud_proxy_source"] = np.where(full_mass, "GFS hydrometeor mixing ratios",
+        np.where(cloud_from_mass, "GFS partial hydrometeors; lower bound", "T/RH fallback"))
 
-    out["icing_proxy_score"] = [
-        icing_proxy_score(t, w if np.isfinite(w) else None, h, microphysics_available=available)
-        for t, w, h, available in zip(temperature, slwc, rh, liquid_available)
-    ]
-    out["icing_proxy_source"] = np.where(liquid_available, "GFS SLWC proxy", "T/RH fallback; max score 1")
+    icing_scores = []
+    icing_sources = []
+    for t, w, h, complete in zip(temperature, slwc, rh, liquid_complete):
+        if not np.isfinite(t):
+            score, source = np.nan, "unavailable: temperature"
+        elif not -30.0 <= t <= 0.5:
+            score, source = 0, "temperature outside icing range"
+        elif complete and np.isfinite(w):
+            score = icing_proxy_score(t, w, h, microphysics_available=True)
+            source = "GFS SLWC proxy"
+        else:
+            measured = icing_proxy_score(t, w, h, microphysics_available=True) if np.isfinite(w) else 0
+            fallback = icing_proxy_score(t, None, h, microphysics_available=False) if np.isfinite(h) else np.nan
+            # A partial positive liquid amount is evidence, a partial zero is
+            # not. Do not erase a high measured signal by falling back to RH.
+            score = max(measured, fallback) if np.isfinite(fallback) else measured if measured > 0 else np.nan
+            source = "partial GFS SLWC + T/RH fallback" if measured > 0 else "T/RH fallback; max score 1"
+        icing_scores.append(score)
+        icing_sources.append(source)
+    out["icing_proxy_score"] = icing_scores
+    out["icing_proxy_known"] = np.isfinite(icing_scores)
+    out["icing_proxy_source"] = icing_sources
 
     z = out["geopotential_height_m"].to_numpy(dtype=float)
     u = out["u_wind_ms"].to_numpy(dtype=float)
@@ -218,6 +250,7 @@ def add_profile_diagnostics(frame: pd.DataFrame) -> pd.DataFrame:
         turbulence_proxy_score(shear, value if np.isfinite(value) else None)
         for shear, value in zip(shear_km, ri)
     ]
+    out["turbulence_proxy_known"] = np.isfinite(out["turbulence_proxy_score"])
     out["thetae_k"] = _thetae_bolton(out)
     if len(out) >= 3 and len(np.unique(z)) >= 3:
         out["thetae_lapse_k_per_km"] = np.gradient(out["thetae_k"].to_numpy(dtype=float), z / 1000.0, edge_order=1)

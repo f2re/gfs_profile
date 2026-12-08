@@ -95,6 +95,7 @@ class ProfileResult:
     source_label: str = "NOMADS GRIB Filter"
     diagnostics_note: str = ""
     terrain: TerrainAudit | None = None
+    location_name: str = ""
 
     @property
     def valid_time_utc(self) -> datetime:

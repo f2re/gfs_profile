@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from dataclasses import replace
 
 import aero_meteorology
 from aero_plot import AERO_LEVELS_HPA, DEFAULT_AERO_DIAGRAM
@@ -19,6 +20,7 @@ def build_aero_product(
     lon: float,
     diagram_type: str = DEFAULT_AERO_DIAGRAM,
     progress_callback: ProgressCallback | None = None,
+    location_name: str = "",
 ) -> tuple[ProfileResult, Path]:
     """Build Skew-T from one thermodynamic/microphysics GFS point subset."""
 
@@ -32,6 +34,7 @@ def build_aero_product(
         include_surface_row=True,
         progress_callback=progress_callback,
     )
+    result = replace(result, location_name=location_name)
     if progress_callback:
         progress_callback({"stage": "plot_start", "message": "Строю аэрологическую диаграмму"})
     png_path = write_aero_png(result, diagram_type=DEFAULT_AERO_DIAGRAM)

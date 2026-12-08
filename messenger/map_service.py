@@ -3,6 +3,7 @@ from __future__ import annotations
 """Messenger-neutral GFS composite-map service."""
 
 import re
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, Callable, NamedTuple
 
@@ -18,6 +19,7 @@ from composite_map import (
     write_composite_map_png,
 )
 from gfs_core import GfsProfileError, GfsRun, latest_available_run_for_lead, validate_lead
+from forecast_presentation import forecast_run_label, forecast_valid_range_label, lead_range_label
 from map_animation import write_composite_map_mp4
 
 from .contracts import CommonProductResult, ProductAttachment, ProgressEvent
@@ -225,17 +227,18 @@ def map_repeat_command(point: Any, run: GfsRun, params: dict[str, Any]) -> str:
 def format_map_summary(first: dict[str, Any], point: Any, params: dict[str, Any], leads: list[int]) -> str:
     run = first["run"]
     mode = normalize_map_mode(params["mode"])
-    valid_first = run.run_datetime_utc + __import__("datetime").timedelta(hours=int(leads[0]))
-    valid_last = run.run_datetime_utc + __import__("datetime").timedelta(hours=int(leads[-1]))
+    valid_first = run.run_datetime_utc + timedelta(hours=int(leads[0]))
+    valid_last = run.run_datetime_utc + timedelta(hours=int(leads[-1]))
     missing = sorted(str(value) for value in (first.get("missing") or set()))
     missing_line = f"\n⚠️ Нет полей GFS: {', '.join(missing)}" if missing else ""
-    period = f"+{leads[0]} ч" if len(leads) == 1 else f"+{leads[0]}…+{leads[-1]} ч · шаг {params['step']} ч"
+    period = lead_range_label(leads[0], leads[-1], step=params["step"])
+    basemap = {"basic": "базовая", "water": "водоёмы", "places": "города", "roads": "дороги"}.get(params["basemap"], "базовая")
     return (
         f"🗺 GFS 0.25 · {_mode_title(mode)}\n"
-        f"Run {run.date} {run.cycle}Z · {period} · UTC\n"
-        f"valid {valid_first:%d.%m %H:%M} — {valid_last:%d.%m %H:%M UTC}\n"
+        f"{forecast_run_label(run)}\n{period}\n"
+        f"{forecast_valid_range_label(valid_first, valid_last)}\n"
         f"📍 {getattr(point, 'label', 'точка')} · {float(point.lat):.4f}, {float(point.lon):.4f}\n"
-        f"Область: радиус {int(params['radius'])} км · сетка GFS 0.25° · подложка {params['basemap']}\n"
+        f"Область: радиус {int(params['radius'])} км · сетка GFS 0.25° · подложка: {basemap}\n"
         f"Слои: осадки, облачность, гроза, ветер 500 гПа, явления, видимость"
         f"{missing_line}\n"
         "GFS data"

@@ -41,6 +41,8 @@ class RouteCeilingOutputTests(unittest.TestCase):
         )
         arrays = np.zeros((1, len(points)))
         data = SimpleNamespace(
+            run=SimpleNamespace(run_datetime_utc=datetime(2026, 12, 7, tzinfo=timezone.utc)),
+            departure_lead=24,
             levels_hpa=(1000,), waypoints=points, height_m=arrays, temperature_c=arrays,
             humidity_pct=arrays, wind_speed_ms=arrays, wind_dir_deg=arrays,
             icing_score=arrays, turbulence_score=arrays,
@@ -48,7 +50,8 @@ class RouteCeilingOutputTests(unittest.TestCase):
         reader = csv.DictReader(io.StringIO(route_csv_text(data)))
         rows = list(reader)
         self.assertIn("ceiling_status", reader.fieldnames)
-        self.assertEqual(reader.fieldnames[-5:], ["level_status", "height_above_model_surface_gpm", "surface_zg_gpm", "surface_pressure_hpa", "route_domain_status"])
+        self.assertEqual(reader.fieldnames[-13:-8], ["level_status", "height_above_model_surface_gpm", "surface_zg_gpm", "surface_pressure_hpa", "route_domain_status"])
+        self.assertEqual(reader.fieldnames[-8:], ["icing_known", "turbulence_known", "route_risk_complete", "route_missing_fields", "arrival_utc", "route_risk_available", "icing_method", "surface_precip_source"])
         self.assertEqual([row["ceiling_m"] for row in rows], ["0", "", ""])
         self.assertEqual([row["ceiling_status"] for row in rows], ["present", "absent", "unknown"])
         self.assertTrue(all(None not in row for row in rows))

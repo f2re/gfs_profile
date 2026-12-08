@@ -81,10 +81,12 @@ def _basemap_status_text(stats: dict) -> str:
 def _draw_legend(fig, data: dict) -> None:
     interval = float(data.get("precip_interval_hours") or 0.0)
     interval_text = f"{interval:g} ч" if interval > 0 else "интервал"
+    amount_label = (f"≈ Осадки: интенсивность × {interval_text}, мм" if data.get("precip_source") == "PRATE integrated"
+                    else f"Осадки за {interval_text}, мм")
     lines = (
-        f"Осадки за {interval_text}, мм: зелёный · 0,1 / 0,5 / 1 / 3 / 7 / 15+ · облачность: серый, %",
-        "☔ дождь · ❄ снег · ❄☔ переохл. дождь · ☔❄ смешанные · ◆ гранулы · ◇ фаза н/д",
-        "⚡ гроза · ≋ туман · число у значка: мм/ч · стрелки: ветер 500 гПа · видимость: км",
+        f"{amount_label}: зелёный · 0,1 / 0,5 / 1 / 3 / 7 / 15+ · облачность: серый, %",
+        "☔ дождь · ❄ снег · ❄☔ переохл. дождь · ☔❄ дождь со снегом · ◆ ледяная крупа · ◇ вид не уточнён",
+        "⚡ гроза · ≋ видимость <1 км · число у значка: мм/ч · стрелки: ветер 500 гПа",
     )
     for index, line in enumerate(lines):
         fig.text(0.045, 0.080 - index * 0.030, line, fontsize=9.5, color="#263238")
@@ -341,11 +343,12 @@ def write_composite_map_png(
     ax.tick_params(labelsize=8, colors="#607d8b")
     ax.set_xlabel("км от центра", fontsize=9, color="#607d8b")
     ax.set_ylabel("км от центра", fontsize=9, color="#607d8b")
-    title = f"GFS 0.25 · композитная карта · {point.label} · +{data['lead_hour']} ч"
-    subtitle = f"{data['run'].date} {data['run'].cycle}Z · срок {data['valid_time']:%Y-%m-%d %H:%M} UTC · радиус {int(radius_km)} км"
+    from forecast_presentation import forecast_run_label
+    title = f"{point.label} · прогноз на {data['valid_time']:%d.%m.%Y %H:%M} UTC"
+    subtitle = f"{forecast_run_label(data['run'])} · +{data['lead_hour']} ч · радиус {int(radius_km)} км"
     ax.set_title(title + "\n" + subtitle, fontsize=12, color="#263238", pad=12)
     _draw_legend(fig, data)
-    footer = "GFS data · 0.25°"
+    footer = "Модель GFS · 0.25°"
     overlay_footer = data.get("overlay_footer")
     if overlay_footer:
         footer += " · " + str(overlay_footer)

@@ -94,10 +94,10 @@ class RouteProfileRiskIntegrationTests(unittest.TestCase):
         result = contract.recompute_objective_risk(data)
 
         self.assertEqual(result.point_risk.tolist(), [0, 2, 3])
-        self.assertNotIn("модельный TSRA", result.waypoints[0].risk_reasons)
-        self.assertNotIn("модельный TSRA", result.waypoints[1].risk_reasons)
+        self.assertNotIn("модельная гроза с дождём", result.waypoints[0].risk_reasons)
+        self.assertNotIn("модельная гроза с дождём", result.waypoints[1].risk_reasons)
         self.assertIn("конвективный потенциал", result.waypoints[1].risk_reasons)
-        self.assertIn("модельный TSRA", result.waypoints[2].risk_reasons)
+        self.assertIn("модельная гроза с дождём", result.waypoints[2].risk_reasons)
 
 
 if __name__ == "__main__":

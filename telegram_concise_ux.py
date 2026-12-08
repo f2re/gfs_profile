@@ -16,6 +16,7 @@ from telegram.constants import ParseMode
 from telegram.ext import ApplicationHandlerStop, CallbackQueryHandler
 
 from feature_flags import weathernext3_enabled
+from forecast_presentation import FORECAST_READING_HELP
 from messenger.menu_catalog import HOME_TEXT, PRODUCT_LABELS, product_button_label
 from telegram_product_wizard import PRODUCT_WIZARD_KEY, copy_command, wizard_forecast_text
 from telegram_ui import CANCEL_TEXT, is_cancel_text, location_keyboard, product_button_rows
@@ -45,7 +46,8 @@ def help_text() -> str:
         "<code>/meteogram Москва ensemble=gefs days=5 format=pdf</code>\n\n"
         "/settings — точка и сохранённые параметры\n"
         "/schedule — автоматическая отправка\n"
-        "/cycle — цикл · /status — доступность · /cancel — сброс"
+        "/cycle — цикл · /status — доступность · /cancel — сброс\n\n"
+        + html.escape(FORECAST_READING_HELP)
     )
 
 
@@ -174,7 +176,8 @@ def _patch_route_messages() -> None:
         warning = "\n⚠️ Долгий расчёт: выберите 50 или 100 км." if len(specs) >= route.ROUTE_LONG_POINT_WARNING else ""
         return (
             f"✈️ {origin.label} → {destination.label}\n"
-            f"{distance:.0f} км · {duration:.1f} ч · +{lead}…+{max_lead} ч\n"
+            f"{distance:.0f} км · {duration:.1f} ч · вылет +{lead} ч от расчёта GFS\n"
+            "Дата и время UTC — после выбора доступного расчёта.\n"
             f"{speed} км/ч · сетка {grid} км ({len(specs)} точек) · {mode}{warning}"
         )
 

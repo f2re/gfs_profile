@@ -102,23 +102,25 @@ def surface_risk(surface: Any) -> int:
     # strong convection plus precipitation.
     if cb_score >= 2:
         score = max(score, 2)
-    if str(getattr(surface, "phenomena", "")) == "TSRA":
+    if str(getattr(surface, "phenomena", "")) in {"TSRA", "TSSN", "TS"}:
         score = 3
     return score
 
 
 def point_risk_reasons(data: Any, point_index: int) -> tuple[str, ...]:
+    from forecast_presentation import phenomenon_label
+    from route_data_quality import route_point_quality
     point = data.waypoints[point_index]
     surface = point.surface
     reasons: list[str] = []
     phenomena = str(getattr(surface, "phenomena", "—") or "—")
     cb_score = int(getattr(surface, "cb_score", 0) or 0)
-    if phenomena == "TSRA":
-        reasons.append("модельный TSRA")
+    if phenomena in {"TSRA", "TSSN", "TS"}:
+        reasons.append("модельная " + phenomenon_label(phenomena))
     elif cb_score >= 2:
         reasons.append("конвективный потенциал")
-    if phenomena not in {"—", "TSRA"}:
-        reasons.append(phenomena)
+    if phenomena not in {"—", "TSRA", "TSSN", "TS"}:
+        reasons.append(phenomenon_label(phenomena))
 
     visibility = getattr(surface, "visibility_km", None)
     ceiling = getattr(surface, "ceiling_m", None)
@@ -126,7 +128,7 @@ def point_risk_reasons(data: Any, point_index: int) -> tuple[str, ...]:
     if visibility is not None and float(visibility) < 5.0:
         reasons.append("видимость <5 км")
     if ceiling is not None and float(ceiling) < 1000.0:
-        reasons.append("ВНГО AGL <1000 м")
+        reasons.append("облачный потолок <1000 м над землёй")
     if precip_rate is not None and precip_rate >= 3.0:
         reasons.append("сильные осадки")
     elif precip_rate is not None and precip_rate >= 0.2:
@@ -140,13 +142,13 @@ def point_risk_reasons(data: Any, point_index: int) -> tuple[str, ...]:
     finite_wind = wind[np.isfinite(wind)]
     max_wind = float(np.max(finite_wind)) if finite_wind.size else 0.0
     if max_icing >= 2:
-        reasons.append("прокси обледенения")
+        reasons.append("сигнал обледенения")
     elif max_icing >= 1:
-        reasons.append("слабый icing proxy")
+        reasons.append("слабый сигнал обледенения")
     if max_turbulence >= 2:
-        reasons.append("прокси CAT/болтанки")
+        reasons.append("сигнал болтанки")
     elif max_turbulence >= 1:
-        reasons.append("сдвиг/CAT proxy")
+        reasons.append("сдвиг ветра / болтанка")
     if max_wind >= 30.0:
         reasons.append("ветер ≥30 м/с")
     elif max_wind >= 20.0:
@@ -155,6 +157,8 @@ def point_risk_reasons(data: Any, point_index: int) -> tuple[str, ...]:
         reasons.append("нет пригодного ветра в слое 0–4000 гп.м")
     if not reasons:
         reasons.append("нет выделенных модельных сигналов")
+    if not route_point_quality(data, point_index)["complete"]:
+        reasons.append("оценка по неполным данным")
     return tuple(dict.fromkeys(reasons))
 
 
@@ -165,8 +169,8 @@ def _nearest_row(profile, level_hpa: int):
 def _diagnostic_arrays(data, levels_hpa: tuple[int, ...]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     n_levels = len(levels_hpa)
     n_points = len(data.waypoints)
-    icing = np.zeros((n_levels, n_points), dtype=int)
-    turbulence = np.zeros((n_levels, n_points), dtype=int)
+    icing = np.full((n_levels, n_points), np.nan, dtype=float)
+    turbulence = np.full((n_levels, n_points), np.nan, dtype=float)
     cloud = np.zeros((n_levels, n_points), dtype=bool)
 
     for point_index, point in enumerate(data.waypoints):
@@ -177,8 +181,8 @@ def _diagnostic_arrays(data, levels_hpa: tuple[int, ...]) -> tuple[np.ndarray, n
             row = _nearest_row(profile, level)
             if row is None:
                 continue
-            icing[level_index, point_index] = int(row.get("icing_proxy_score", 0) or 0)
-            turbulence[level_index, point_index] = int(row.get("turbulence_proxy_score", 0) or 0)
+            icing[level_index, point_index] = float(row.get("icing_proxy_score", np.nan))
+            turbulence[level_index, point_index] = float(row.get("turbulence_proxy_score", np.nan))
             cloud[level_index, point_index] = bool(row.get("cloud_proxy", False))
     return icing, turbulence, cloud
 
@@ -186,7 +190,7 @@ def _diagnostic_arrays(data, levels_hpa: tuple[int, ...]) -> tuple[np.ndarray, n
 def _surface_flags(data: Any, indices: tuple[int, ...]) -> dict[str, np.ndarray]:
     points = [data.waypoints[index] for index in indices]
     return {
-        "thunder": np.asarray([str(point.surface.phenomena) == "TSRA" for point in points], dtype=bool),
+        "thunder": np.asarray([str(point.surface.phenomena) in {"TSRA", "TSSN", "TS"} for point in points], dtype=bool),
         "visibility": np.asarray(
             [
                 (point.surface.visibility_km is not None and point.surface.visibility_km < 5.0)

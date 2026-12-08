@@ -138,14 +138,11 @@ def instant_weather_code(
 def weather_code(precip_mm: float | None, precip_code: str, storm_score: int, vis_km: float | None) -> str:
     # Interval products retain their amount-based contract. TSRA is a model
     # diagnosis, not an observation, and must coincide with measurable amount.
+    phase = _phase_weather_code(precip_code)
     if storm_score >= 3 and precip_mm is not None and precip_mm > 0.2:
-        return "TSRA"
+        return "TSRA" if phase in {"RA", "RASN"} else "TSSN" if phase == "SN" else "TS"
     if vis_km is not None and vis_km < 1.0:
         return "FG"
     if precip_mm is None or precip_mm <= 0.05:
         return DASH
-    if "FZ" in precip_code:
-        return "FZRA"
-    if "S" in precip_code and "R" not in precip_code:
-        return "SN"
-    return "RA"
+    return phase

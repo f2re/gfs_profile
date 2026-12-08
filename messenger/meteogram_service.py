@@ -9,6 +9,7 @@ import shutil
 import tempfile
 from pathlib import Path
 from typing import Any, Callable, NamedTuple
+from forecast_presentation import utc_datetime
 
 import numpy as np
 
@@ -109,7 +110,7 @@ def format_meteogram_summary(series: Any, output_format: str, fallback_reason: s
     warning_text = "" if not warnings else "\n⚠️ " + "; ".join(warnings[:4])
     member_text = f"\n{member}" if member else ""
     init = getattr(series, "init_time_utc", None)
-    init_text = f"\nRun: {init:%Y-%m-%d %HZ}" if init is not None else ""
+    init_text = f"\nРасчёт модели: {utc_datetime(init):%d.%m.%Y %H:%M} UTC" if init is not None else ""
     data_label = "GFS data" if source.source_id == "gfs" else f"{source.model} data"
     if init is None:
         init_text = "\nЦикл: не указан поставщиком"
@@ -117,7 +118,7 @@ def format_meteogram_summary(series: Any, output_format: str, fallback_reason: s
         f"📊 {'Ансамблевая ' if source.ensemble else ''}метеограмма\n"
         f"📍 {series.point_label} · {float(series.requested_lat):.4f}, {float(series.requested_lon):.4f}{grid}\n"
         f"Модель: {source.model}\nПоставщик: {source.provider}{init_text}{member_text}\n"
-        f"Период: {series.times[0]:%d.%m %H:%M} — {series.times[-1]:%d.%m %H:%M} · {series.timezone}\n"
+        f"Прогноз: {series.times[0]:%d.%m.%Y %H:%M} — {series.times[-1]:%d.%m.%Y %H:%M} · {series.timezone}\n"
         f"Результат: {output_format.upper()}{warning_text}\n"
         f"{data_label}"
     )

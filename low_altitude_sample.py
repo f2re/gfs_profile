@@ -130,8 +130,10 @@ def render_lower_profile(result, rows, zs, ps, path):
 
 def build_low_altitude_sample(point, run, lead=24):
     from gfs_product_core import build_profile_for_levels
+    from dataclasses import replace
 
     result = build_profile_for_levels(run, lead, point.lat, point.lon, levels_hpa=LEVELS)
+    result = replace(result, location_name=point.label)
     rows, zs, ps = lower_profile(result.dataframe, terrain=result.terrain)
     paths = []
     try:

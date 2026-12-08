@@ -53,8 +53,8 @@ def _nearest_rows(df, levels: tuple[int, ...], tolerance_hpa: float = 35.0):
 def _profile_title(result: ProfileResult) -> str:
     data_label = "GFS data" if result.model_label.startswith("GFS") else f"{result.model_label} data"
     return (
-        f"Вертикальный профиль · {data_label}\n"
-        f"Цикл {result.run.date} {result.run.cycle}Z · +{result.lead_hour} ч · "
+        f"{result.location_name + ' · ' if result.location_name else ''}Вертикальный профиль · {result.model_label}\n"
+        f"Расчёт {result.run.run_datetime_utc:%d.%m.%Y %H:%M UTC} · +{result.lead_hour} ч от расчёта · "
         f"узел {result.grid_lat:.2f}, {result.grid_lon:.2f}"
     )
 
@@ -83,11 +83,11 @@ def _diagnostic_text(result: ProfileResult, df) -> str:
     visible = _wind_max(df)
     full = _wind_max(result.dataframe)
     if visible is not None:
-        lines.append(f"Vmax на рисунке {visible[0]:.1f} м/с / {visible[1]:g} гПа")
+        lines.append(f"Макс. ветер на рисунке {visible[0]:.1f} м/с / {visible[1]:g} гПа")
     else:
-        lines.append("Vmax на рисунке: нет данных")
+        lines.append("Макс. ветер на рисунке: нет данных")
     if full is not None and not PLOT_PRESSURE_TOP <= full[1] <= PLOT_PRESSURE_BOTTOM:
-        lines.append(f"Вне рисунка: Vmax {full[0]:.1f} м/с / {full[1]:g} гПа")
+        lines.append(f"Вне рисунка: макс. ветер {full[0]:.1f} м/с / {full[1]:g} гПа")
     return " · ".join(lines)
 
 
@@ -152,13 +152,13 @@ def write_profile_png(result: ProfileResult) -> Path:
                 )
         axes[3].set_xlim(0, 1.55)
         axes[3].set_xticks([])
-        axes[3].set_xlabel("Zg MSL · dd° / V м/с")
+        axes[3].set_xlabel("Высота · направление / скорость")
         axes[3].set_title("Ветер")
         for axis in axes:
             _setup_pressure_axis(axis, df)
 
         add_footer(fig, _diagnostic_text(result, df), y=0.045, fontsize=10)
-        add_footer(fig, "Zg: геопотенциальная высота MSL · ветер: откуда, °/м/с", fontsize=9)
+        add_footer(fig, "Zg: геопотенциальная высота над уровнем моря · ветер: откуда, ° / м/с", fontsize=9)
         fig.tight_layout(rect=(0, 0.09, 1, 0.92))
         fig.savefig(out_path, dpi=170, bbox_inches="tight")
     except Exception:

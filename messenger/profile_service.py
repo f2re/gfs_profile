@@ -5,6 +5,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
+from forecast_presentation import forecast_run_label, forecast_valid_label, with_location_name
 
 from .contracts import CommonProductResult, ProductAttachment, ProgressEvent
 
@@ -111,6 +112,7 @@ def build_profile_product(
         float(point.lon),
         _progress_adapter(progress_callback),
     )
+    result = with_location_name(result, getattr(point, "label", None))
 
     png_path: Path | None = None
     csv_path: Path | None = None
@@ -122,7 +124,7 @@ def build_profile_product(
         if progress_callback:
             progress_callback(ProgressEvent(stage="plot_done", message="PNG и CSV готовы"))
 
-        html_summary = format_profile_summary(result)
+        html_summary = format_profile_summary(result, point_label=getattr(point, "label", None))
         metadata = {
             "model": "GFS 0.25",
             "data_kind": "model",
@@ -148,8 +150,8 @@ def build_profile_product(
                     path=png_path,
                     filename=png_path.name,
                     caption=(
-                        f"PNG · PROFILE · GFS {selected_run.date} {selected_run.cycle}Z · "
-                        f"+{lead_hour} ч · UTC"
+                        f"Профиль\n{forecast_run_label(selected_run)}\n"
+                        f"{forecast_valid_label(result.valid_time_utc)} · +{lead_hour} ч"
                     ),
                     mime_type="image/png",
                 ),
@@ -158,8 +160,8 @@ def build_profile_product(
                     path=csv_path,
                     filename=csv_path.name,
                     caption=(
-                        f"CSV · PROFILE · GFS {selected_run.date} {selected_run.cycle}Z · "
-                        f"+{lead_hour} ч"
+                        f"Профиль · CSV\n{forecast_run_label(selected_run)}\n"
+                        f"{forecast_valid_label(result.valid_time_utc)} · +{lead_hour} ч"
                     ),
                     mime_type="text/csv",
                 ),

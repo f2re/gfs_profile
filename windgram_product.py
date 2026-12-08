@@ -69,6 +69,7 @@ class WindgramData:
     cells: list[WindgramCell]
     param: str = "wind"
     model_label: str = "GFS 0.25"
+    location_name: str = ""
 
     def to_frame(self) -> pd.DataFrame:
         return pd.DataFrame([cell.__dict__ for cell in self.cells])

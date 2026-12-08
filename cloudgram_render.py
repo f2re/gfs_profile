@@ -17,12 +17,15 @@ from cloudgram_plot import (
 )
 from plot_style import METEO, add_footer, apply_meteo_rcparams, style_axis
 from time_guides_plot import draw_utc_day_guides
+from forecast_presentation import forecast_run_label, surface_phenomenon_label, missing_fields_label
+from product_visual_style import interval_text
+from route_data_quality import surface_data_quality
 
 
 PRO_ROWS = tuple(
     CloudgramRow(
         row.key,
-        "ВНГО AGL" if row.key == "ceiling" else "Конвект.\nпотенциал" if row.key == "cb" else row.label,
+        "Потолок облаков" if row.key == "ceiling" else "Конвект.\nпотенциал" if row.key == "cb" else row.label,
         "м над землёй" if row.key == "ceiling" else row.unit,
     )
     for row in LEGACY_PRO_ROWS
@@ -30,9 +33,11 @@ PRO_ROWS = tuple(
 
 
 def _audited_simple_cell(row: CloudgramRow, cell: CloudgramCell):
+    if row.key == "wx_simple":
+        return _pro_cell(CloudgramRow("phen", "", ""), cell)
     if row.key != "storm_simple":
         return _simple_cell(row, cell)
-    if cell.phenomena == "TSRA":
+    if cell.phenomena in {"TSRA", "TSSN", "TS"}:
         return "#DC2626", "icon:storm_3", "#FFFFFF"
     if int(cell.cb_score) >= 2:
         return "#EEE5FF", "пот.", "#6D28D9"
@@ -42,22 +47,20 @@ def _audited_simple_cell(row: CloudgramRow, cell: CloudgramCell):
 
 
 def _pro_footer(data: CloudgramData) -> str:
-    max_hazard = max((cell.hazard_score for cell in data.cells), default=0)
-    missing = f" Нет полей: {', '.join(data.missing_fields)}." if data.missing_fields else ""
+    missing = f" Нет полей: {missing_fields_label(data.missing_fields)}." if data.missing_fields else ""
     intervals = sorted({float(cell.precip_interval_hours) for cell in data.cells if cell.precip_interval_hours is not None})
     interval_text = "/".join(f"{value:g}" for value in intervals) + " ч" if intervals else "интервал"
     return (
-        f"GFS data · осадки за {interval_text} · ВНГО AGL: нет — потолка нет, — — нет данных\n"
-        f"Конвективный потенциал 0–3 · опасность 0–4; максимум {max_hazard}{missing}"
+        f"Модель GFS · осадки за {interval_text} до времени столбца · потолок: нет — отсутствует, — — нет данных\n"
+        f"Конвекция 0–3 · риск 0–4; * — неполнота; ≈ — оценка по интенсивности.{missing}"
     )
 
 
 def _simple_footer(data: CloudgramData) -> str:
-    max_hazard = max((cell.hazard_score for cell in data.cells), default=0)
-    missing = f" · нет полей: {', '.join(data.missing_fields)}" if data.missing_fields else ""
+    missing = f" · нет полей: {missing_fields_label(data.missing_fields)}" if data.missing_fields else ""
     return (
-        "GFS data · облака: верх / середина / низ · осадки за интервал\n"
-        f"«пот.» — конвективный потенциал · ⚡ — TSRA · опасность 0–4; максимум {max_hazard}{missing}"
+        "Модель GFS · облака: верх / середина / низ · осадки за указанный период до срока\n"
+        f"«пот.» — конвективный потенциал; риск 0–4; * — неполнота; ≈ — оценка по интенсивности{missing}"
     )
 
 
@@ -69,6 +72,7 @@ def _write_grid(data: CloudgramData, rows, cell_func, *, title: str, footer: str
     from matplotlib.patches import Rectangle
 
     apply_meteo_rcparams(plt)
+    rows = tuple(rows) + (CloudgramRow("interval", "Период осадков", "ч до срока"),)
     n_cols = len(data.cells)
     n_rows = len(rows)
     fig_width = max(10.0, n_cols * (0.54 if not simple else 0.44))
@@ -90,7 +94,15 @@ def _write_grid(data: CloudgramData, rows, cell_func, *, title: str, footer: str
                 if row.key == "cloud_simple":
                     _draw_cloud_layers_cell(ax, x, y, cell, Rectangle, simple=True)
                     continue
-                facecolor, text, text_color = cell_func(row, cell)
+                if row.key == "interval":
+                    facecolor, text, text_color = "#FFFFFF", interval_text(cell.precip_interval_hours), METEO.axis_text
+                else:
+                    facecolor, text, text_color = cell_func(row, cell)
+                if row.key in {"precip", "interval"} and cell.precip_source == "instant_rate_estimate":
+                    text = "≈" + text
+                if row.key in {"hazard", "hazard_simple"}:
+                    quality = surface_data_quality(cell)
+                    text = str(cell.hazard_score) + ("" if quality["complete"] else "*") if quality["available"] else "н/д"
                 line_width = 1.05 if row.key in {"hazard", "hazard_simple"} else 0.75
                 ax.add_patch(Rectangle((x - 0.5, y - 0.5), 1, 1, facecolor=facecolor, edgecolor="#FFFFFF", linewidth=line_width))
                 if text.startswith("icon:"):
@@ -109,7 +121,7 @@ def _write_grid(data: CloudgramData, rows, cell_func, *, title: str, footer: str
         ax.set_xticklabels(_hour_lead_labels(data, sparse=n_cols > 60), rotation=0, fontsize=9)
         ax.set_yticks(range(n_rows))
         ax.set_yticklabels([f"{row.label}\n{row.unit}" if row.unit else row.label for row in rows], fontsize=10)
-        ax.set_xlabel("" if simple else "UTC-время; ниже — заблаговременность +ч")
+        ax.set_xlabel("Время прогноза UTC; +ч от расчёта · * у балла — неполные данные")
         ax.set_ylabel("Параметр")
         ax.set_title(title, fontsize=13, fontweight="bold", color=METEO.axis_text, pad=12)
         style_axis(ax, grid=False)
@@ -132,7 +144,8 @@ def _write_grid(data: CloudgramData, rows, cell_func, *, title: str, footer: str
 def _write_cloudgram_pro_png(data: CloudgramData) -> Path:
     title = (
         f"Облака и явления · подробно\n"
-        f"{data.run.date} {data.run.cycle}Z · +{data.leads[0]}…+{data.leads[-1]} ч · узел {data.grid_lat:.2f}, {data.grid_lon:.2f}"
+        f"{data.location_name or 'Точка'} · {forecast_run_label(data.run)} · +{data.leads[0]}…+{data.leads[-1]} ч\n"
+        f"Точка {data.requested_lat:.2f}, {data.requested_lon:.2f} · узел {data.grid_lat:.2f}, {data.grid_lon:.2f}"
     )
     return _write_grid(data, PRO_ROWS, _pro_cell, title=title, footer=_pro_footer(data), simple=False)
 
@@ -140,7 +153,8 @@ def _write_cloudgram_pro_png(data: CloudgramData) -> Path:
 def _write_cloudgram_simple_png(data: CloudgramData) -> Path:
     title = (
         f"Облака и явления · кратко\n"
-        f"{data.run.date} {data.run.cycle}Z · +{data.leads[0]}…+{data.leads[-1]} ч · узел {data.grid_lat:.2f}, {data.grid_lon:.2f}"
+        f"{data.location_name or 'Точка'} · {forecast_run_label(data.run)} · +{data.leads[0]}…+{data.leads[-1]} ч\n"
+        f"Точка {data.requested_lat:.2f}, {data.requested_lon:.2f} · узел {data.grid_lat:.2f}, {data.grid_lon:.2f}"
     )
     return _write_grid(data, SIMPLE_ROWS, _audited_simple_cell, title=title, footer=_simple_footer(data), simple=True)
 
