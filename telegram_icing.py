@@ -132,6 +132,12 @@ class TelegramIcingGateway:
         if event.callback_id:
             await self.bot.answer_callback_query(callback_query_id=event.callback_id, text=text)
 
+    async def send_animation(self, chat_id, path, *, caption=""):
+        with path.open("rb") as handle:
+            result = await self.bot.send_animation(chat_id=chat_id, animation=handle,
+                caption=caption[:1000], read_timeout=120, write_timeout=120)
+        return self._message(chat_id, result)
+
 
 def _normalized(update):
     user, chat = update.effective_user, update.effective_chat

@@ -194,7 +194,8 @@ def route_settings_keyboard(state: dict[str, object]) -> InlineKeyboardMarkup:
         *button_rows([InlineKeyboardButton(("✓ " if speed == value else "") + f"{value} км/ч", callback_data=f"route:speed:{value}") for value in ROUTE_SPEEDS], 2),
         [InlineKeyboardButton(("✓ " if spatial_step == value else "") + f"сетка {value} км", callback_data=f"route:grid:{value}") for value in ROUTE_SPATIAL_STEPS_KM],
         [InlineKeyboardButton(("✓ " if mode == key else "") + label, callback_data=f"route:mode:{key}") for key, label in ROUTE_MODES],
-        [InlineKeyboardButton("▶️ Построить", callback_data="route:run")],
+        [InlineKeyboardButton("▶️ Построить", callback_data="route:run"),
+         InlineKeyboardButton("🗺️ Карта и анимация", callback_data="route:weather")],
         [InlineKeyboardButton("↩ Другой маршрут", callback_data="route:restart"), InlineKeyboardButton("✖️ Отмена", callback_data="route:cancel")],
     ])
 

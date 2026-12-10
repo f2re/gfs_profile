@@ -39,6 +39,7 @@ def help_text() -> str:
         "/map — карта, серия или анимация\n"
         "/icing — обледенение; район уже задан\n"
         "/route — разрез по маршруту\n"
+        "/route_map — карта маршрута и анимация\n"
         + ("/wn3 — WeatherNext 3\n" if weathernext3_enabled() else "")
         + "\nПримеры:\n"
         "<code>/profile Москва +24</code>\n"

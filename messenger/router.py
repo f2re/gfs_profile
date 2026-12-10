@@ -29,6 +29,7 @@ HELP_TEXT = (
     "/windgram — высота × срок · /cloudgram — облака и осадки\n"
     "/meteogram — метеограмма · /map — карта\n"
     "/icing — обледенение по району · /route — маршрут\n"
+    "/route_map — карты и анимация по маршруту\n"
     "/settings — точки и сценарии · /schedule — расписания\n"
     "/status — состояние · /cancel — отмена · /start — меню\n\n"
     + FORECAST_READING_HELP

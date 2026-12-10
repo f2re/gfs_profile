@@ -40,6 +40,7 @@ def _clear_pending(context):
     context.user_data.pop("weathernext3_wizard", None)
     context.user_data.pop("icing_wizard", None)
     context.user_data.pop("route_profile_wizard", None)
+    context.user_data.pop("route_map_wizard", None)
     context.user_data.pop("personal_profile", None)
     context.user_data.pop("personal_meteogram", None)
 
@@ -126,6 +127,8 @@ def build_application():
     telegram_concise_ux.register(application, globals())
     import telegram_icing
     telegram_icing.register(application)
+    import telegram_route_map
+    telegram_route_map.register(application)
     if weathernext3_enabled():
         telegram_weathernext3.register(application)
     else:
