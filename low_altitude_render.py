@@ -9,7 +9,18 @@ import numpy as np
 from plot_style import METEO, apply_meteo_rcparams, style_axis
 from vertical_coordinates import HEIGHT_COLUMN
 from wind_visual import add_direction_symbol, wind_from_label
-from product_visual_style import PAPER, INK, MUTED
+from product_visual_style import PAPER, INK, MUTED, GROUND, GROUND_TINT
+
+
+def mark_model_ground(ax, *, label=False):
+    """Zero is defined by model terrain on a relative-height axis only."""
+    ax.spines["bottom"].set_color(GROUND)
+    ax.spines["bottom"].set_linewidth(1.7)
+    if label:
+        ax.annotate("Земля", xy=(0, 0), xycoords=("axes fraction", "data"),
+                    xytext=(-14, 0), textcoords="offset points", ha="right", va="center",
+                    fontsize=8.4, color=GROUND, weight="bold", annotation_clip=False,
+                    bbox=dict(facecolor=GROUND_TINT, edgecolor="none", pad=1.6))
 
 
 def profile_curve(rows, variable, requested_levels):
@@ -88,6 +99,7 @@ def render_mobile_profile(result, rows, zs, ps, path, *, requested_levels, top=4
             style_axis(ax)
             ax.set_ylim(0,top)
             ax.set_yticks(np.arange(0,top+1,1000))
+            mark_model_ground(ax, label=i%2==0)
             ax.tick_params(length=2,pad=2,labelsize=8.3,labelleft=i%2==0)
             for a,b in gaps:
                 ax.axhspan(a,b,facecolor="#D8DFE4",alpha=.85,lw=0,zorder=0)
@@ -143,8 +155,8 @@ def render_mobile_profile(result, rows, zs, ps, path, *, requested_levels, top=4
             ax.text(.70,y,wind_from_label(row.wind_speed_ms,row.wind_dir_deg),fontsize=9.7,color=INK,
                     ha="center",va="center",clip_on=True)
 
-        fig.text(.045,.085,"Север ↑ · стрелка: куда; градусы — откуда.",fontsize=9,color=MUTED)
-        fig.text(.045,.061,"T — температура; Td — точка росы; серое — нет покрытия.",fontsize=8.1,color=METEO.muted_text)
+        fig.text(.045,.085,"Север ↑ · стрелка — куда дует ветер · градусы — откуда",fontsize=8.5,color=MUTED)
+        fig.text(.045,.061,"T — температура · Td — точка росы · серое — нет данных",fontsize=8.1,color=METEO.muted_text)
         fig.text(.045,.037,f"Точка {result.requested_lat:.2f}°, {result.requested_lon:.2f}° → узел {result.grid_lat:.2f}°, {result.grid_lon:.2f}°",fontsize=8.1,color=METEO.muted_text)
         fig.text(.045,.013,f"GFS · рельеф {zs:.0f} гп.м · давление поверхности {ps:.0f} гПа",fontsize=8.1,color=METEO.muted_text)
         fig.savefig(path,dpi=240,facecolor=METEO.figure_bg)

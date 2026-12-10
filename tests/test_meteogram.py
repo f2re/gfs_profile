@@ -30,6 +30,7 @@ from meteogram_plot import (
 from meteogram_parse import _precip_intensity
 from meteogram_diagnostics import critical_episode_indices, daily_temperature_extrema, rolling_time_mean
 from meteogram_plot_common import PRECIPITATION_CLASSES, _interval_hours
+from meteogram_plot_thermo import _draw_clouds
 from meteogram_plot_weather import _precipitation_class
 from meteogram_request import parse_meteogram_request
 
@@ -244,6 +245,52 @@ class MeteogramDataTests(unittest.TestCase):
 
 
 class MeteogramRenderTests(unittest.TestCase):
+    def test_cloud_layers_separate_zero_from_missing(self):
+        payload = _deterministic_payload(72)
+        del payload["hourly"]["cloud_cover_mid"]
+        payload["hourly"]["cloud_cover_low"] = [0] * len(payload["hourly"]["time"])
+        series = parse_deterministic_payload(
+            payload, source=source_for_id("gfs"), point_label="Москва",
+            requested_lat=55.75, requested_lon=37.62,
+        )
+        figure, axis = plt.subplots()
+        try:
+            _draw_clouds(axis, np.arange(len(series.times)), series)
+            self.assertEqual(
+                [item.get_text() for item in axis.get_yticklabels()],
+                ["Нижний · до 3 км", "Средний · 3–8 км", "Верхний · от 8 км"],
+            )
+            text = " ".join(item.get_text() for item in axis.texts)
+            self.assertIn("Облачность по ярусам", text)
+            self.assertIn("от 0 до 100 %", text)
+            self.assertIn("штриховка — нет данных", text)
+            gaps = [item for item in axis.collections if item.get_hatch()]
+            self.assertEqual(len(gaps), 1)
+            self.assertTrue(all(path.get_extents().ymin == 1 for path in gaps[0].get_paths()))
+        finally:
+            plt.close(figure)
+
+    def test_ensemble_total_cover_has_no_fictitious_layers(self):
+        payload = _ensemble_payload(72)
+        hourly = payload["hourly"]
+        for name in list(hourly):
+            if name.startswith(("cloud_cover_low", "cloud_cover_mid", "cloud_cover_high")):
+                del hourly[name]
+        series = parse_ensemble_payload(
+            payload, source=source_for_id("ecmwf_ens"), point_label="Москва",
+            requested_lat=55.75, requested_lon=37.62,
+        )
+        figure, axis = plt.subplots()
+        try:
+            _draw_clouds(axis, np.arange(len(series.times)), series)
+            self.assertEqual([item.get_text() for item in axis.get_yticklabels()], ["Общая"])
+            text = " ".join(item.get_text() for item in axis.texts)
+            self.assertIn("Общая облачность · медиана", text)
+            self.assertNotIn("ярус", text)
+            self.assertNotIn("нет данных", text)
+        finally:
+            plt.close(figure)
+
     def _render(self, series) -> dict[str, int]:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "meteogram.png"
@@ -287,6 +334,8 @@ class MeteogramRenderTests(unittest.TestCase):
             self.assertGreaterEqual(precipitation_axis.get_ylim()[1], 1.0)
             self.assertNotIn(0.0, precipitation_axis.get_yticks())
             self.assertIsNotNone(precipitation_axis._meteogram_trace_markers)
+            traces = precipitation_axis._meteogram_trace_markers.get_offsets()
+            np.testing.assert_array_equal(traces[:, 1], np.zeros(len(traces)))
             self.assertLess(float(np.nanmin(series.values("precipitation_intensity"))), TRACE_RATE_LIMIT_MM_H)
             bars = list(precipitation_axis._meteogram_precipitation_bars)
             self.assertGreater(bars[2].get_height(), 0.0)
@@ -304,6 +353,18 @@ class MeteogramRenderTests(unittest.TestCase):
                 axes[1].get_window_extent(renderer).y1 - 1.0,
             )
             precipitation_legend = precipitation_axis.get_legend()
+            keys = [item.get_text() for item in precipitation_legend.get_texts()]
+            self.assertIn("гроза", keys)
+            self.assertIn("от 10 мм/ч", keys)
+            self.assertIn("черта у нуля", " ".join(keys))
+            self.assertNotIn("морось", keys)
+            self.assertNotIn("ливень", keys)
+            self.assertNotIn("Красный ромб", " ".join(item.get_text() for item in figure.texts))
+            arrows_key = next(item for item in wind_axis.texts if item.get_text() == "Куда дует ветер")
+            self.assertLess(
+                arrows_key.get_window_extent(renderer).y1,
+                min(item.get_window_extent(renderer).y0 for item in wind_axis.get_xticklabels()),
+            )
             labels = precipitation_axis._meteogram_daily_labels
             if precipitation_legend is not None and labels:
                 legend_box = precipitation_legend.get_window_extent(renderer)
@@ -390,6 +451,7 @@ class MeteogramRenderTests(unittest.TestCase):
             labels = [artist.get_text() for artist in axes[3]._meteogram_daily_labels]
             self.assertTrue(any("мм за 12 ч" in text for text in labels))
             self.assertFalse(any("мм/сут" in text for text in labels))
+            self.assertIn("только по показанным часам", " ".join(item.get_text() for item in figure.texts))
         finally:
             plt.close(figure)
 
@@ -486,6 +548,20 @@ class MeteogramDiagnosticsTests(unittest.TestCase):
             self.assertIsNotNone(axes[3]._meteogram_precipitation_critical_markers)
             self.assertIsNotNone(axes[4]._meteogram_wind_critical_markers)
             self.assertIsNotNone(axes[4]._meteogram_gust_critical_markers)
+            expected = (
+                {"мин. за сутки", "макс. за сутки", "мороз ≤ −20 °C", "жара ≥ 35 °C"},
+                {"влажность ≥ 95 %"},
+                {"осадки ≥ 5 мм/ч"},
+                {"ветер ≥ 10 м/с", "порывы ≥ 14 м/с"},
+            )
+            renderer = figure.canvas.get_renderer()
+            for previous, axis, keys in zip(axes, axes[1:], expected):
+                legend = axis.get_legend()
+                self.assertTrue(keys.issubset({item.get_text() for item in legend.get_texts()}))
+                box = legend.get_window_extent(renderer)
+                self.assertLessEqual(box.x1, figure.bbox.x1)
+                self.assertLessEqual(box.y1, previous.get_window_extent(renderer).y0)
+                self.assertGreaterEqual(box.y0, axis.get_window_extent(renderer).y1)
             self.assertGreaterEqual(np.isfinite(axes[4]._meteogram_pressure_axis._meteogram_pressure_trend).sum(), 2)
             footer = " ".join(item.get_text() for item in figure.texts)
             self.assertIn("среднее за 24 ч", footer)

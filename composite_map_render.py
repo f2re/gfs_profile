@@ -10,6 +10,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.colors import BoundaryNorm, ListedColormap
+from matplotlib.patches import Rectangle
 from PIL import Image
 
 from basemap_cache import local_basemap_overlay
@@ -26,6 +27,11 @@ WEATHER_CODE_ICONS = {
     "TSRA": "⚡", "TSSN": "⚡",
 }
 PRECIP_PHENOMENA = {"RA", "SN", "FZRA", "IP", "RASN", "UP", "TS", "TSRA", "TSSN"}
+CLOUD_COLORS = ("#ffffff00", "#e9ecef52", "#d0d5da66", "#aeb6bd75", "#858f988a")
+CLOUD_BOUNDS = (0, 20, 40, 60, 80, 101)
+PRECIP_COLORS = ("#ffffff00", "#dff6dd80", "#bceabb99", "#83d184ad", "#48b85ac2", "#189643d6", "#086b32e3")
+PRECIP_BOUNDS = (0, 0.1, 0.5, 1, 3, 7, 15, 999)
+POINT_COLOR = "#D32F2F"
 
 def weather_code_icon(code: str) -> str:
     return WEATHER_CODE_ICONS.get(str(code or ""), "")
@@ -79,17 +85,45 @@ def _basemap_status_text(stats: dict) -> str:
 
 
 def _draw_legend(fig, data: dict) -> None:
+    """Use the map's exact colours, lower bin edges and symbol dictionary."""
     interval = float(data.get("precip_interval_hours") or 0.0)
-    interval_text = f"{interval:g} ч" if interval > 0 else "интервал"
-    amount_label = (f"≈ Осадки: интенсивность × {interval_text}, мм" if data.get("precip_source") == "PRATE integrated"
-                    else f"Осадки за {interval_text}, мм")
-    lines = (
-        f"{amount_label}: зелёный · 0,1 / 0,5 / 1 / 3 / 7 / 15+ · облачность: серый, %",
-        "☔ дождь · ❄ снег · ❄☔ переохл. дождь · ☔❄ дождь со снегом · ◆ ледяная крупа · ◇ вид не уточнён",
-        "⚡ гроза · ≋ видимость <1 км · число у значка: мм/ч · стрелки: ветер 500 гПа",
+    period = f"за {interval:g} ч" if interval > 0 else "за период"
+    estimate = data.get("precip_source") == "PRATE integrated"
+    amount = f"Осадки {period}, мм" + (" · оценка" if estimate else "")
+    def label(x, y, text, size=11, *, color="#263238", bold=False, align="left"):
+        fig.text(x, y, text, ha=align, va="center", color=color,
+                 weight="bold" if bold else "normal", fontsize=size)
+
+    def scale(x, width, title, values, colors, bounds):
+        label(x, .210, title, 12, bold=True)
+        if values is None:
+            label(x, .180, "нет данных")
+            return
+        step = width / len(colors)
+        for i, (color, level) in enumerate(zip(colors, bounds)):
+            fig.add_artist(Rectangle((x+i*step, .184), step, .013,
+                                     transform=fig.transFigure, facecolor=color,
+                                     edgecolor="#C9D4DE", linewidth=.5))
+            label(x+(i+.5)*step, .171, f"{level:g}+".replace(".", ","), 10, align="center")
+
+    scale(.044, .36, "Облачность, %", data.get("cloud"), CLOUD_COLORS, CLOUD_BOUNDS)
+    scale(.46, .50, amount, data.get("precip"), PRECIP_COLORS, PRECIP_BOUNDS)
+    label(.043, .145, "+", 18, color=POINT_COLOR, bold=True)
+    label(.082, .145, "выбранная точка", bold=True)
+    label(.406, .145, "км — видимость")
+    if data.get("u500") is not None and data.get("v500") is not None:
+        label(.655, .145, "→ куда дует ветер на 500 гПа")
+    symbols = (
+        ("RA", "дождь"), ("SN", "снег"), ("TS", "гроза"),
+        ("FZRA", "переохлаждённый дождь"), ("IP", "ледяная крупа"), ("FG", "видимость <1 км"),
+        ("RASN", "дождь со снегом"), ("UP", "вид осадков не уточнён"),
     )
-    for index, line in enumerate(lines):
-        fig.text(0.045, 0.080 - index * 0.030, line, fontsize=9.5, color="#263238")
+    for i, (code, meaning) in enumerate(symbols):
+        x = (.064, .433, .745)[i%3]
+        y = .117 - .025*(i//3)
+        label(x, y, weather_code_icon(code), 13, align="center")
+        label(x+.032, y, meaning, 10.7)
+    label(.73, .067, "у значка — мм/ч", 10.7)
 
 
 def _phenomenon_font_size(x: np.ndarray, y: np.ndarray, pixel_size: int) -> float:
@@ -210,9 +244,9 @@ def write_composite_map_png(
     radius_km = float(data["radius_km"])
     if path is None:
         path = CACHE_DIR / f"map_{data['run'].date}_{data['run'].cycle}_f{data['lead_hour']:03d}_{int(time.time())}.png"
-    dpi = 160
-    fig_size = pixel_size / dpi
-    fig, ax = plt.subplots(figsize=(fig_size, fig_size), dpi=dpi)
+    # Keep a stable point layout across PNG sizes and all frames of a GIF.
+    dpi = pixel_size / 8
+    fig, ax = plt.subplots(figsize=(8, 9.6), dpi=dpi)
     fig.patch.set_facecolor("white")
     ax.set_facecolor("white")
 
@@ -243,12 +277,12 @@ def write_composite_map_png(
     precip = _masked(data.get("precip"), mask)
 
     if cloud is not None:
-        cloud_cmap = ListedColormap(["#ffffff00", "#e9ecef52", "#d0d5da66", "#aeb6bd75", "#858f988a"])
-        cloud_norm = BoundaryNorm([0, 20, 40, 60, 80, 101], cloud_cmap.N)
+        cloud_cmap = ListedColormap(CLOUD_COLORS)
+        cloud_norm = BoundaryNorm(CLOUD_BOUNDS, cloud_cmap.N)
         ax.pcolormesh(x, y, cloud, cmap=cloud_cmap, norm=cloud_norm, shading="auto", zorder=2)
     if precip is not None:
-        precip_cmap = ListedColormap(["#ffffff00", "#dff6dd80", "#bceabb99", "#83d184ad", "#48b85ac2", "#189643d6", "#086b32e3"])
-        precip_norm = BoundaryNorm([0, 0.1, 0.5, 1, 3, 7, 15, 999], precip_cmap.N)
+        precip_cmap = ListedColormap(PRECIP_COLORS)
+        precip_norm = BoundaryNorm(PRECIP_BOUNDS, precip_cmap.N)
         ax.pcolormesh(
             x,
             y,
@@ -305,19 +339,7 @@ def write_composite_map_png(
     _draw_phenomena_cells(ax, data, pixel_size=pixel_size)
     _draw_visibility_labels(ax, data)
 
-    ax.scatter([0], [0], marker="+", s=110, color="#d32f2f", linewidths=2.0, zorder=12)
-    ax.text(
-        2.5,
-        -4.5,
-        point.label,
-        fontsize=8.5,
-        color="#b71c1c",
-        fontweight="bold",
-        ha="left",
-        va="top",
-        bbox={"boxstyle": "round,pad=0.18", "facecolor": "white", "edgecolor": "#ffcdd2", "alpha": 0.9},
-        zorder=13,
-    )
+    ax.scatter([0], [0], marker="+", s=110, color=POINT_COLOR, linewidths=2.0, zorder=12)
     for name, cx, cy in cities:
         if abs(cx) <= radius_km * 1.05 and abs(cy) <= radius_km * 1.05:
             ax.scatter([cx], [cy], s=11, color="#37474f", zorder=7.5)
@@ -341,7 +363,7 @@ def write_composite_map_png(
     ax.set_yticks(ticks)
     ax.grid(True, color="#eceff1", linewidth=0.7, zorder=0)
     ax.tick_params(labelsize=8, colors="#607d8b")
-    ax.set_xlabel("км от центра", fontsize=9, color="#607d8b")
+    ax.set_xlabel("Расстояние от центра, км", fontsize=9, color="#607d8b")
     ax.set_ylabel("км от центра", fontsize=9, color="#607d8b")
     from forecast_presentation import forecast_run_label
     title = f"{point.label} · прогноз на {data['valid_time']:%d.%m.%Y %H:%M} UTC"
@@ -352,10 +374,16 @@ def write_composite_map_png(
     overlay_footer = data.get("overlay_footer")
     if overlay_footer:
         footer += " · " + str(overlay_footer)
+    if data.get("precip_source") == "PRATE integrated":
+        footer += " · Оценка осадков по интенсивности"
+    fig.text(.045, .042, footer, fontsize=9.3, color="#526779")
     if data.get("missing"):
-        footer += " Нет полей: " + ", ".join(sorted(data["missing"]))
-    fig.text(0.045, 0.108, footer, fontsize=9.5, color="#78909c")
-    fig.subplots_adjust(left=0.08, right=0.985, top=0.9, bottom=0.17)
+        import textwrap
+        names = {"ветер_500": "ветер на 500 гПа", "CAPE/CIN 180–0 hPa": "параметры конвекции"}
+        missing = ", ".join(names.get(k, k) for k in sorted(data["missing"]))
+        fig.text(.045, .031, textwrap.fill("Нет данных — " + missing, 101),
+                 va="top", fontsize=8.6, color="#526779")
+    fig.subplots_adjust(left=.08, right=.985, top=.92, bottom=.28)
     fig.savefig(path, dpi=dpi, facecolor="white")
     plt.close(fig)
     try:

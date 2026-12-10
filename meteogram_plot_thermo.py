@@ -18,68 +18,74 @@ from meteogram_plot_common import (
     _smooth,
 )
 
+
 def _draw_clouds(axis, x: np.ndarray, series: MeteogramSeries) -> None:
+    """Each strip represents a separate 0–100% cover scale, not a cloud-base height."""
     _base_axis(axis, "")
     axis.set_facecolor("#f4f9fc")
+    # https://open-meteo.com/en/docs/gfs-api#hourly_parameter_definition
+    # Only use these provider bands for Open-Meteo. They are not native NOMADS levels.
+    open_meteo = "Open-Meteo" in series.source.provider
     layers = (
-        ("cloud_cover_low", 0.0, COLORS["cloud_low"]),
-        ("cloud_cover_mid", 1.0, COLORS["cloud_mid"]),
-        ("cloud_cover_high", 2.0, COLORS["cloud_high"]),
+        ("cloud_cover_low", "Нижний", "до 3 км", COLORS["cloud_low"]),
+        ("cloud_cover_mid", "Средний", "3–8 км", COLORS["cloud_mid"]),
+        ("cloud_cover_high", "Верхний", "от 8 км", COLORS["cloud_high"]),
     )
-    if not any(np.isfinite(series.values(name)).any() for name, _, _ in layers):
-        cloud = np.clip(series.values("cloud_cover"), 0, 100)
-        sx, sy = _smooth(x, cloud, 0, 100)
-        axis.fill_between(
-            sx,
-            0,
-            sy / 100 * 3,
-            color=COLORS["cloud_mid"],
-            alpha=0.55,
-            linewidth=0,
-        )
-        labels = ("", "общая", "")
-    else:
-        for name, base, color in layers:
-            values = np.clip(series.values(name), 0, 100)
+    layered = any(np.isfinite(series.values(name)).any() for name, *_ in layers)
+    if not layered:
+        layers = (("cloud_cover", "Общая", "", COLORS["cloud_mid"]),)
+
+    # Delimit individual samples by their adjacent time midpoints. This preserves
+    # isolated valid samples and does not draw through missing hours.
+    edges = np.r_[x[0], (x[:-1] + x[1:]) / 2, x[-1]]
+    labels = []
+    missing = False
+    for row, (name, label, bounds, color) in enumerate(layers):
+        labels.append(f"{label} · {bounds}" if bounds and open_meteo else label)
+        raw = series.values(name)
+        valid = np.isfinite(raw)
+        values = np.where(valid, np.clip(raw, 0, 100), np.nan)
+        if valid.any():
             if series.source.ensemble:
                 q10 = np.clip(series.statistic(name, "q10"), 0, 100)
                 q90 = np.clip(series.statistic(name, "q90"), 0, 100)
-                mask = np.isfinite(q10) & np.isfinite(q90)
+                mask = valid & np.isfinite(q10) & np.isfinite(q90)
                 if mask.sum() >= 2:
                     axis.fill_between(
-                        x,
-                        base + q10 / 100,
-                        base + q90 / 100,
-                        where=mask,
-                        color=color,
-                        alpha=0.12,
-                        linewidth=0,
+                        x, row + q10 / 100, row + q90 / 100, where=mask,
+                        color=color, alpha=0.18, linewidth=0, step="mid",
                     )
-            if np.isfinite(values).any():
-                sx, sy = _smooth(x, values, 0, 100)
-                axis.fill_between(
-                    sx,
-                    base,
-                    base + sy / 100,
-                    color=color,
-                    alpha=0.60,
-                    linewidth=0,
-                )
-        labels = ("низкие", "средние", "высокие")
-    axis.set_ylim(0, 3)
-    axis.set_yticks((0.5, 1.5, 2.5), labels=labels)
-    axis.axhline(1, color=COLORS["grid"], lw=0.5)
-    axis.axhline(2, color=COLORS["grid"], lw=0.5)
+            axis.stairs(
+                row + values / 100, edges, baseline=row, fill=True,
+                color=color, alpha=0.78, linewidth=0,
+            )
+        if not valid.all():
+            missing = True
+            gaps = np.column_stack((edges[:-1][~valid], np.diff(edges)[~valid]))
+            axis.broken_barh(
+                gaps, (row, 1), facecolor="#edf1f4", edgecolor="#9faeb8",
+                hatch="///", linewidth=0, zorder=2,
+            )
+    axis.set_ylim(0, len(layers))
+    axis.set_yticks(np.arange(len(layers)) + 0.5, labels=labels)
+    for row in range(1, len(layers)):
+        axis.axhline(row, color="#ffffff", lw=1.05, zorder=3)
+
+    title = "Облачность по ярусам" if layered else "Общая облачность"
+    if series.source.ensemble:
+        title += " · медиана"
     axis.text(
-        0.0,
-        1.03,
-        "облачность, % · медиана" if series.source.ensemble else "облачность, %",
-        transform=axis.transAxes,
-        ha="left",
-        va="bottom",
-        fontsize=7.4,
-        fontweight="bold",
-        clip_on=False,
+        0, 1.06, title, transform=axis.transAxes, ha="left", va="bottom",
+        fontsize=9, fontweight="bold", clip_on=False,
+    )
+    hints = ["Заполнение каждой строки от 0 до 100 %" if layered else "Заполнение от 0 до 100 %"]
+    if layered and open_meteo:
+        hints.append("ярусы по Open-Meteo")
+    if missing:
+        hints.append("штриховка — нет данных")
+    axis.text(
+        1, 1.06, " · ".join(hints), transform=axis.transAxes, ha="right",
+        va="bottom", fontsize=8, color="#435969", clip_on=False,
     )
 
 
@@ -306,7 +312,7 @@ def _draw_humidity(axis, x: np.ndarray, series: MeteogramSeries, tracked) -> Non
     _outside_zone_label(axis, 80, "влажно")
     _outside_zone_label(axis, 96, "очень влажно")
     add_humidity_diagnostics(axis, x, series)
-    _legend_above(axis, columns=2, fontsize=6.7)
+    _legend_above(axis, columns=2, fontsize=6.7, anchor_y=1.09)
     if not series.source.ensemble:
         _mark_fog_risk(axis, x, series, tracked)
 

@@ -15,6 +15,50 @@ from cloudgram_render import write_cloudgram_png
 
 
 class ProductVisualHierarchyTests(unittest.TestCase):
+    def test_rounding_does_not_disagree_with_colour_at_a_threshold(self):
+        from product_visual_style import (visibility_text, ceiling_height_text, VIS_CRITICAL,
+                                          VIS_REDUCED)
+        for v, text, tint in ((.998, "<1", VIS_CRITICAL), (1, "1", VIS_REDUCED),
+                              (4.98, "<5", VIS_REDUCED), (5, "5", "#FFFFFF")):
+            self.assertEqual((visibility_text(v), visibility_tint(v)), (text, tint))
+        for v, text, tint in ((299.8, "<300", VIS_CRITICAL), (300, "300", VIS_REDUCED),
+                              (999.9, "<1000", VIS_REDUCED), (1000, "1000", "#FFFFFF")):
+            self.assertEqual((ceiling_height_text(v), ceiling_tint(v, "present")), (text, tint))
+
+    def test_cloud_key_and_ground_follow_the_fields_in_each_block(self):
+        from unittest.mock import patch
+        from matplotlib.figure import Figure
+        from cloudgram_render import _blocks
+        data = CloudgramPlotModeTests()._data()
+        for count in (1, 6, 7, 25, 121):
+            self.assertEqual(sum(_blocks(list(range(count))), []), list(range(count)))
+        for mode in ("simple", "pro"):
+            cells = [replace(c, cloud_averages=(("low", 6), ("mid", None))) for c in data.cells]
+            with patch.object(Figure, "savefig", autospec=True) as save:
+                out = write_cloudgram_png(replace(data, cells=cells), mode)
+            out.unlink(missing_ok=True)
+            ax = save.call_args.args[0].axes[0]
+            labels = [artist.get_text() for artist in ax.texts]
+            for label in ("Облачность, %", "Земля", "Верхний", "Средний", "Нижний",
+                          "выше 8,1 км", "менее 1 км", "ниже 300 м"):
+                self.assertIn(label, labels)
+            self.assertTrue(any("ср. 6 ч" in s for s in labels))
+            self.assertTrue(any("ср. н/д" in s for s in labels))
+            self.assertNotIn("до 3,7 км", labels)
+            self.assertNotIn("3,7–8,1 км", labels)
+            self.assertEqual("<350 гПа" in labels, mode == "pro")
+
+    def test_pressure_ground_requires_a_known_surface_in_view(self):
+        from types import SimpleNamespace as NS
+        from matplotlib.figure import Figure
+        from profile_plot_ru import _mark_ground
+        ax = Figure().subplots()
+        for missing in (NS(), NS(terrain=NS(surface=NS(pressure_hpa=1070)))):
+            self.assertEqual(_mark_ground([ax], missing), "")
+        self.assertFalse(ax.lines)
+        self.assertIn("Земля", _mark_ground([ax], NS(terrain=NS(surface=NS(pressure_hpa=983)))))
+        self.assertEqual(list(ax.lines[0].get_ydata()), [983, 983])
+
     def test_zero_unknown_and_signal_are_distinct(self):
         self.assertEqual(signal_display_state(0,True),"zero")
         self.assertEqual(signal_display_state(1,True),"active")

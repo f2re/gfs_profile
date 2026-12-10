@@ -50,6 +50,21 @@ def _layer_dataset(variable: str, values, *, short_name: str):
 
 
 class CloudgramProductTests(unittest.TestCase):
+    def test_instant_cloud_precedes_average_and_fallback_keeps_actual_duration(self):
+        from cloudgram_product import _cloud_field
+        instant = _scalar_dataset("lcc", 25, short_name="lcc", type_of_level="lowCloudLayer")
+        avg = _scalar_dataset("lcc", 70, short_name="lcc", type_of_level="lowCloudLayer")
+        avg.lcc.attrs.update(GRIB_stepType="avg", GRIB_startStep=18, GRIB_endStep=24)
+        def read(datasets):
+            averages = []
+            value = _cloud_field(datasets, ("lcc",), ("lowCloudLayer",), 3, "low", averages)
+            return value, averages
+        self.assertEqual(read([avg, instant]), (25, []))
+        self.assertEqual(read([avg]), (70, [("low", 6)]))
+        del avg.lcc.attrs["GRIB_startStep"], avg.lcc.attrs["GRIB_endStep"]
+        self.assertEqual(read([avg]), (70, [("low", None)]))
+        self.assertEqual(read([]), (None, []))
+
     def test_missing_accumulation_is_explicitly_estimated_from_rate(self) -> None:
         from cloudgram_product import _read_cloudgram_cell
         from gfs_core import GfsRun
@@ -78,7 +93,9 @@ class CloudgramProductTests(unittest.TestCase):
         from route_data_quality import convection_data_quality
         with patch("cloudgram_product.download_gfs_subset_to_disk", return_value=("subset.grib", 55, 37)), \
              patch("cloudgram_product.open_grib_datasets", return_value=[]), \
-             patch("cloudgram_product._selected_scalar", side_effect=[(1.0, 3.0), (.6, None)]):
+             patch("cloudgram_product._selected_scalar", side_effect=lambda _, selector: {
+                 "tp": (1.0, 3.0), "acpcp": (.6, None),
+             }.get(selector.names[0], (None, None))):
             cell, _, _, _ = _read_cloudgram_cell(GfsRun("20261207", "12"), 24, 55, 37, duration_hours=3)
         self.assertEqual(cell.conv_precip_mm, .6)
         self.assertIsNone(cell.conv_precip_interval_hours)

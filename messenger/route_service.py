@@ -6,6 +6,7 @@ import re
 from typing import Any, Callable, NamedTuple
 
 from gfs_core import GfsProfileError, GfsRun, latest_available_run_for_lead, validate_lead
+from route_profile_mobile import RENDER_VERSION as ROUTE_RENDER_VERSION
 from route_profile import ROUTE_DEFAULT_SPEED_KMH, ROUTE_MAX_SPEED_KMH, ROUTE_MIN_SPEED_KMH, write_route_csv, route_terrain_metadata
 from route_profile_contract import (
     ROUTE_SPATIAL_STEP_KM,
@@ -209,7 +210,7 @@ def build_route_product_result(
             "distance_km": distance, "duration_hours": duration, "point_count": len(specs),
             "origin": route_recipe_params(origin, destination, params)["origin"],
             "destination": route_recipe_params(origin, destination, params)["destination"],
-            "render_version": "route_native_mobile_ru_v4", "vertical_domain_gpm": [0, 4000],
+            "render_version": ROUTE_RENDER_VERSION, "vertical_domain_gpm": [0, 4000],
             "render_attachments": len(route_outputs),
         }
         terrain = route_terrain_metadata(data)

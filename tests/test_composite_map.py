@@ -21,6 +21,18 @@ from weather_diagnostics import DASH
 
 
 class CompositeMapTests(unittest.TestCase):
+    def test_legend_matches_map_symbols_and_model_fields(self):
+        from composite_map_render import _draw_legend, POINT_COLOR
+        from matplotlib.figure import Figure
+        fig = Figure(figsize=(8, 9.6))
+        _draw_legend(fig, {"cloud": np.array([[70]]), "precip": None})
+        labels = {t.get_text(): t.get_color() for t in fig.texts}
+        self.assertEqual(labels["+"], POINT_COLOR)
+        for text in ("◆", "◇", "ледяная крупа", "вид осадков не уточнён", "нет данных",
+                     "выбранная точка", "Облачность, %", "80+"):
+            self.assertIn(text, labels)
+        self.assertNotIn("15+", labels)
+
     def test_area_box_from_radius(self) -> None:
         south, north, west, east = area_box_from_radius(45.0, 39.0, 100.0)
         self.assertLess(south, 45.0)

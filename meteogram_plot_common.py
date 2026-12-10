@@ -47,12 +47,12 @@ FOG_CODES = frozenset({45, 48})
 
 # code, label, color, lower inclusive, upper exclusive
 PRECIPITATION_CLASSES = (
-    ("trace", "следы", "#c8dce8", 0.0, 0.1),
-    ("drizzle", "морось", "#a8d5e5", 0.1, 0.5),
-    ("light", "слабые", "#72b8d6", 0.5, 2.0),
-    ("moderate", "умеренные", "#2f91c3", 2.0, 5.0),
-    ("heavy", "сильные", "#176b9a", 5.0, 10.0),
-    ("shower", "ливень", "#0a3f6b", 10.0, math.inf),
+    ("trace", "следы <0,1 (черта у нуля)", "#c8dce8", 0.0, 0.1),
+    ("drizzle", "от 0,1", "#a8d5e5", 0.1, 0.5),
+    ("light", "от 0,5", "#72b8d6", 0.5, 2.0),
+    ("moderate", "от 2", "#2f91c3", 2.0, 5.0),
+    ("heavy", "от 5", "#176b9a", 5.0, 10.0),
+    ("shower", "от 10 мм/ч", "#0a3f6b", 10.0, math.inf),
 )
 
 def _draw_header(figure: Figure, series: MeteogramSeries, tracked) -> None:
@@ -137,6 +137,12 @@ def _base_axis(axis, ylabel: str) -> None:
     )
 
 
+def _add_symbol_key(axis, artist: Artist | None, label: str) -> None:
+    """Keep the plotted glyph and its key together, even when a legend is rebuilt."""
+    if artist is not None:
+        axis._meteogram_symbol_keys = (*getattr(axis, "_meteogram_symbol_keys", ()), (artist, label))
+
+
 def _legend_above(
     axis,
     *,
@@ -148,6 +154,11 @@ def _legend_above(
 ):
     if handles is None or labels is None:
         handles, labels = axis.get_legend_handles_labels()
+    keys = getattr(axis, "_meteogram_symbol_keys", ())
+    if keys:
+        handles = [*handles, *(artist for artist, _ in keys)]
+        labels = [*labels, *(label for _, label in keys)]
+        columns += len(keys)
     if not handles:
         return None
     legend = axis.legend(
@@ -163,7 +174,7 @@ def _legend_above(
         framealpha=0.97,
         ncol=max(1, min(columns, len(handles))),
         handlelength=1.55,
-        columnspacing=0.95,
+        columnspacing=0.85,
         handletextpad=0.42,
         borderpad=0.22,
     )
@@ -279,8 +290,10 @@ def _finish_axes(figure: Figure, axes, series: MeteogramSeries, tracked, *, repo
     for axis in axes[:-1]:
         axis.tick_params(axis="x", labelbottom=False)
 
+    # Reserve physical space for the layer name and range at any forecast length.
+    left = 1.34 / figure.get_figwidth()
     if report_mode:
-        figure.subplots_adjust(left=0.078, right=0.895, top=0.955, bottom=0.115)
+        figure.subplots_adjust(left=left, right=0.895, top=0.955, bottom=0.115)
         return
 
     distance = grid_distance_km(series)
@@ -289,18 +302,19 @@ def _finish_axes(figure: Figure, axes, series: MeteogramSeries, tracked, *, repo
         grid = f" · расчётная точка {series.grid_lat:.3f},{series.grid_lon:.3f}"
         if distance is not None:
             grid += f" ({distance:.1f} км)"
-    data_label = "GFS data" if series.source.source_id == "gfs" else f"{series.source.model} data"
+    data_label = "GFS data" if series.source.source_id == "gfs" else series.source.model
     notes = [
-        f"{data_label} · запрошено {series.requested_lat:.4f},{series.requested_lon:.4f}{grid}",
-        f"Получено {series.retrieved_at_utc:%d.%m.%Y %H:%M} UTC · пунктир — среднее за 24 ч · min/max T — за местные сутки",
-        "Красный ромб — диагностический порог · осадки — за исходный интервал · время местное",
+        f"{data_label} · запрошено {series.requested_lat:.4f},{series.requested_lon:.4f}{grid} · получено {series.retrieved_at_utc:%d.%m.%Y %H:%M} UTC · серые полосы — ночь",
+        "Короткий пунктир — среднее за 24 ч · осадки — за интервал до отметки · минимум и максимум дня — только по показанным часам",
     ]
+    if any(getattr(axis, "_meteogram_has_critical", False) for axis in axes):
+        notes.append("Красный ромб показывает максимум или минимум за каждый период, когда выполнено условие из легенды.")
     if series.source.ensemble:
-        notes.append("T/Td/p — среднее; прочее — медиана · q25–q75 / q10–q90 · P — доля членов ансамбля")
+        notes.append("Полосы ансамбля — центральные 80 % прогнозов, тёмная полоса температуры — 50 % · P — доля прогнозов · P90 — 90-й процентиль")
     for index, note in enumerate(notes):
         footer = figure.text(0.063, 0.090 - index * 0.024, note, ha="left", va="bottom", fontsize=8.1, color=COLORS["muted"])
         tracked.append((footer, 100))
-    figure.subplots_adjust(left=0.078, right=0.895, top=0.855, bottom=0.185)
+    figure.subplots_adjust(left=left, right=0.895, top=0.855, bottom=0.185)
 
 
 def _line(axis, x, values, color, width, label, style="-") -> None:
