@@ -153,7 +153,7 @@ def _load_route_weather_frame(run, lead, bbox, params, sources, *, progress_call
         fields["wind_speed_ms"] = np.hypot(fields["u10_ms"], fields["v10_ms"])
         gust, _ = read("gust_ms", ("gust",), ("surface",), ("m s**-1",))
         fields["gust_ms"] = np.where(gust >= 0, gust, np.nan)
-        if layer in ("thunder", "all"):
+        if layer in ("thunder", "all", "hazards"):
             cape, _ = read("cape", ("cape",), ("pressureFromGroundLayer",), ("J kg**-1",), level=18000)
             cin, _ = read("cin", ("cin",), ("pressureFromGroundLayer",), ("J kg**-1",), level=18000)
             cloud, _ = read("conv_cloud", ("tcc", "tcdc"), ("convectiveCloudLayer",), ("%",))
@@ -167,7 +167,7 @@ def _load_route_weather_frame(run, lead, bbox, params, sources, *, progress_call
     fields["icing_index"], fields["icing_agl_m"] = missing.copy(), missing.copy()
     fields["ground_mask"] = np.zeros_like(lat, dtype=bool)
     fields["ground_status"] = missing.copy()
-    if layer in ("icing", "all"):
+    if layer in ("icing", "all", "hazards"):
         paths = tuple(_download_region(icing_subset_url(run, lead, bbox, surface=surface), run, lead,
                       progress_callback=progress_callback, cancel_event=cancel_event) for surface in (False, True))
         sources.extend(paths)

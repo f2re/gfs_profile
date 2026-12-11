@@ -10,7 +10,8 @@ from pathlib import Path
 from PIL import Image
 
 from basemap_cache import local_basemap_overlay
-from composite_map import MAP_BASEMAP_DEFAULT, MAP_MAX_ANIMATION_FRAMES, _validate_basemap, write_composite_map_png
+from composite_map import MAP_BASEMAP_DEFAULT, _validate_basemap, write_composite_map_png
+from composite_map_io import validate_composite_map_frames
 from geocode import GeoPoint
 from gfs_core import CACHE_DIR, GfsProfileError, ProgressCallback
 from map_animation_overlay import decorate_map_animation_frame
@@ -114,10 +115,7 @@ def write_composite_map_mp4(
     so map labels and vector overlays remain much sharper in the chat preview.
     """
 
-    if not frames:
-        raise GfsProfileError("Нет кадров для MP4-анимации")
-    if len(frames) > MAP_MAX_ANIMATION_FRAMES:
-        raise GfsProfileError(f"Для Telegram-анимации допускается не больше {MAP_MAX_ANIMATION_FRAMES} кадров")
+    validate_composite_map_frames(frames)
     if pixel_size < 640 or pixel_size > 2048:
         raise GfsProfileError("MAP_ANIMATION_PIXEL_SIZE должен быть в диапазоне 640..2048")
     if frame_duration_ms < 100 or frame_duration_ms > 5000:

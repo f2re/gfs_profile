@@ -18,7 +18,7 @@ class TelegramMapTests(unittest.TestCase):
         self.assertFalse(parsed.animate)
         self.assertEqual(parsed.mode, "single")
         self.assertEqual(parsed.basemap, "places")
-        self.assertEqual(parsed.radius_km, 100)
+        self.assertEqual(parsed.radius_km, 500)
 
     def test_parse_range_without_animation_is_png_series(self) -> None:
         parsed = parse_map_request("Краснодар from=0 to=24 step=3")
@@ -48,8 +48,9 @@ class TelegramMapTests(unittest.TestCase):
         self.assertEqual(parsed.lead_to, 36)
 
     def test_radius_validation(self) -> None:
+        self.assertEqual(parse_map_request("Москва +24 radius=1000").radius_km, 1000)
         with self.assertRaises(ValueError):
-            parse_map_request("Москва +24 radius=101")
+            parse_map_request("Москва +24 radius=1001")
 
     def test_repeat_command_is_copy_friendly(self) -> None:
         point = GeoPoint(55.7558, 37.6173, "Москва", "test")

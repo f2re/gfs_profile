@@ -17,8 +17,8 @@ from basemap_cache import local_basemap_overlay
 from geocode import GeoPoint
 from gfs_core import CACHE_DIR, GfsProfileError, ProgressCallback
 from composite_map_io import (
-    MAP_BASEMAP_DEFAULT, MAP_MAX_ANIMATION_FRAMES, MAP_RING_STEP_KM,
-    _emit, _validate_basemap,
+    MAP_BASEMAP_DEFAULT,
+    _emit, _validate_basemap, validate_composite_map_frames,
 )
 
 WEATHER_CODE_ICONS = {
@@ -32,6 +32,13 @@ CLOUD_BOUNDS = (0, 20, 40, 60, 80, 101)
 PRECIP_COLORS = ("#ffffff00", "#dff6dd80", "#bceabb99", "#83d184ad", "#48b85ac2", "#189643d6", "#086b32e3")
 PRECIP_BOUNDS = (0, 0.1, 0.5, 1, 3, 7, 15, 999)
 POINT_COLOR = "#D32F2F"
+# These are presentations of the existing categorical diagnostics, not new
+# meteorological thresholds. Every hazardous native cell remains visible even
+# when representative symbols are spaced out on a regional overview.
+HAZARD_COLORS = ("#9563B377", "#C7446877", "#CF902E77", "#748C9B77")
+HAZARD_CODES = {"TS": 1, "TSRA": 1, "TSSN": 1, "FZRA": 2, "IP": 3, "FG": 4}
+SYMBOL_PRIORITY = {"TS": 60, "TSRA": 60, "TSSN": 60, "FZRA": 50, "IP": 40,
+                   "FG": 30, "SN": 20, "RASN": 20, "RA": 10, "UP": 10}
 
 def weather_code_icon(code: str) -> str:
     return WEATHER_CODE_ICONS.get(str(code or ""), "")
@@ -121,9 +128,13 @@ def _draw_legend(fig, data: dict) -> None:
     for i, (code, meaning) in enumerate(symbols):
         x = (.064, .433, .745)[i%3]
         y = .117 - .025*(i//3)
+        if code in HAZARD_CODES:
+            fig.add_artist(Rectangle((x-.017, y-.009), .034, .018,
+                transform=fig.transFigure, facecolor=HAZARD_COLORS[HAZARD_CODES[code]-1], edgecolor="none"))
         label(x, y, weather_code_icon(code), 13, align="center")
         label(x+.032, y, meaning, 10.7)
     label(.73, .067, "у значка — мм/ч", 10.7)
+    label(.043, .048, "Цветная заливка — все ячейки явления; значки — отдельные узлы", 9.8)
 
 
 def _phenomenon_font_size(x: np.ndarray, y: np.ndarray, pixel_size: int) -> float:
@@ -145,7 +156,73 @@ def _format_rate(value: float | None) -> str:
     return f"{numeric:.0f}"
 
 
-def _draw_phenomena_cells(ax, data: dict, *, pixel_size: int) -> None:
+def _hazard_grid(data: dict) -> np.ma.MaskedArray | None:
+    codes = data.get("phenomenon_code")
+    if codes is None:
+        return None
+    mask = np.asarray(data["mask"], dtype=bool)
+    code_grid = np.asarray(codes, dtype=object)
+    if code_grid.shape != mask.shape:
+        return None
+    values = np.zeros(mask.shape, dtype=float)
+    for code, category in HAZARD_CODES.items():
+        values[(code_grid == code) & mask] = category
+    return np.ma.masked_where(values == 0, values)
+
+
+def _draw_hazard_zones(ax, data: dict):
+    values = _hazard_grid(data)
+    if values is None or not values.count():
+        return None
+    mesh = ax.pcolormesh(data["x"], data["y"], values,
+                        cmap=ListedColormap(HAZARD_COLORS),
+                        norm=BoundaryNorm([.5, 1.5, 2.5, 3.5, 4.5], 4),
+                        shading="auto", zorder=3.7)
+    mesh.set_gid("composite_map_hazard_zones")
+    return mesh
+
+
+def _phenomenon_indices(data: dict, *, pixel_size: int):
+    """Pick legible symbols at their original cells, with hazardous cells first."""
+    mask = np.asarray(data["mask"], dtype=bool)
+    codes = np.asarray(data["phenomenon_code"], dtype=object)
+    cells = [tuple(index) for index in np.argwhere(mask)
+             if str(codes[tuple(index)] or "") in WEATHER_CODE_ICONS]
+    if float(data.get("radius_km", 100)) <= 100:
+        return cells
+    x, y = np.asarray(data["x"]), np.asarray(data["y"])
+    # Tile count is fixed for a given output size and radius throughout an
+    # animation. No stride can accidentally skip a small dangerous zone.
+    count = 13 if pixel_size >= 1100 else 11
+    span = 2.16 * float(data["radius_km"])
+    rates = data.get("precip_rate_mmh")
+    rates = np.asarray(rates, dtype=float) if rates is not None else None
+    if rates is not None and rates.shape != mask.shape:
+        rates = None
+    chosen = {}
+    for index in cells:
+        cell_x = (float(x[index])/span + .5)*count
+        cell_y = (float(y[index])/span + .5)*count
+        tile = (math.floor(cell_x), math.floor(cell_y))
+        code = str(codes[index])
+        rate = float(rates[index]) if rates is not None else 0.0
+        rate = rate if math.isfinite(rate) else 0.0
+        rank = (SYMBOL_PRIORITY.get(code, 0), rate,
+                -((cell_x-tile[0]-.5)**2 + (cell_y-tile[1]-.5)**2))
+        if tile not in chosen or rank > chosen[tile][0]:
+            chosen[tile] = (rank, index)
+    return [value[1] for value in chosen.values()]
+
+
+def _ring_distances(radius_km: float) -> list[float]:
+    step = next(value for value in (25, 50, 100, 200, 250, 500) if value >= radius_km/5)
+    rings = list(np.arange(step, radius_km+.001, step))
+    if not rings or not math.isclose(rings[-1], radius_km):
+        rings.append(radius_km)
+    return rings
+
+
+def _draw_phenomena_cells(ax, data: dict, *, pixel_size: int, reserved_boxes=()) -> None:
     codes = data.get("phenomenon_code")
     if codes is None:
         return
@@ -161,8 +238,9 @@ def _draw_phenomena_cells(ax, data: dict, *, pixel_size: int) -> None:
         if rate_grid.shape != x.shape:
             rate_grid = None
 
-    font_size = _phenomenon_font_size(x, y, pixel_size)
-    for row, col in np.argwhere(mask):
+    regional = float(data.get("radius_km", 100)) > 100
+    font_size = 9.2 if regional else _phenomenon_font_size(x, y, pixel_size)
+    for row, col in _phenomenon_indices(data, pixel_size=pixel_size):
         code = str(code_grid[row, col] or "")
         icon = weather_code_icon(code)
         if not icon:
@@ -171,8 +249,8 @@ def _draw_phenomena_cells(ax, data: dict, *, pixel_size: int) -> None:
         if code in PRECIP_PHENOMENA and rate_grid is not None:
             rate_text = _format_rate(float(rate_grid[row, col]))
         text = icon if not rate_text else f"{icon}\n{rate_text}"
-        edge = "#90a4ae" if code == "FG" else "#90caf9"
-        ax.text(
+        edge = HAZARD_COLORS[HAZARD_CODES[code]-1][:7] if regional and code in HAZARD_CODES else "#90a4ae" if code == "FG" else "#90caf9"
+        artist = ax.text(
             float(x[row, col]),
             float(y[row, col]),
             text,
@@ -190,6 +268,40 @@ def _draw_phenomena_cells(ax, data: dict, *, pixel_size: int) -> None:
             },
             zorder=11,
         )
+        if reserved_boxes:
+            bounds = artist.get_window_extent(ax.figure.canvas.get_renderer()).expanded(1.12, 1.15)
+            if any(bounds.overlaps(box) for box in reserved_boxes):
+                artist.remove()
+
+
+def _draw_city_labels(ax, cities, radius_km):
+    """Reserve readable geographic anchors in display coordinates, not grid cells."""
+    from matplotlib.transforms import Bbox
+    renderer = ax.figure.canvas.get_renderer()
+    # A small clear label area around the selected point; all weather fills stay.
+    center = ax.transAxes.transform([[.465, .465], [.535, .535]])
+    occupied = [Bbox.from_extents(*center.reshape(-1))]
+    extent = ax.get_window_extent(renderer)
+    for name, cx, cy in cities:
+        if abs(cx) > radius_km*1.05 or abs(cy) > radius_km*1.05:
+            continue
+        ax.scatter([cx], [cy], s=11, color="#37474f", zorder=13)
+        artist = ax.annotate(name, (cx, cy), xytext=(5, 3), textcoords="offset points",
+            fontsize=7.5, color="#263238", ha="left", va="bottom", zorder=14,
+            bbox={"boxstyle": "round,pad=0.08", "facecolor": "white", "edgecolor": "none", "alpha": .88})
+        for dx, dy in ((5, 3), (-5, 3), (5, -5), (-5, -5)):
+            artist.set_position((dx, dy))
+            artist.set_ha("left" if dx > 0 else "right")
+            artist.set_va("bottom" if dy > 0 else "top")
+            bounds = artist.get_window_extent(renderer).expanded(1.06, 1.2)
+            if (bounds.x0 >= extent.x0 and bounds.x1 <= extent.x1
+                    and bounds.y0 >= extent.y0 and bounds.y1 <= extent.y1
+                    and not any(bounds.overlaps(box) for box in occupied)):
+                occupied.append(bounds)
+                break
+        else:
+            artist.remove()
+    return occupied
 
 
 def _draw_visibility_labels(ax, data: dict) -> None:
@@ -246,9 +358,16 @@ def write_composite_map_png(
         path = CACHE_DIR / f"map_{data['run'].date}_{data['run'].cycle}_f{data['lead_hour']:03d}_{int(time.time())}.png"
     # Keep a stable point layout across PNG sizes and all frames of a GIF.
     dpi = pixel_size / 8
-    fig, ax = plt.subplots(figsize=(8, 9.6), dpi=dpi)
+    # Use almost the full card width for the map; the legend is a separate strip.
+    fig, ax = plt.subplots(figsize=(8, 11), dpi=dpi)
     fig.patch.set_facecolor("white")
     ax.set_facecolor("white")
+    fig.subplots_adjust(left=.065, right=.985, top=.915, bottom=.245)
+    limit = radius_km * 1.08
+    ax.set_xlim(-limit, limit)
+    ax.set_ylim(-limit, limit)
+    ax.set_aspect("equal", adjustable="box")
+    ax.apply_aspect()
 
     basemap = _validate_basemap(str(data.get("basemap", MAP_BASEMAP_DEFAULT)))
     basemap_overlay = (
@@ -290,10 +409,11 @@ def write_composite_map_png(
             cmap=precip_cmap,
             norm=precip_norm,
             shading="auto",
-            edgecolors="#ffffff60",
-            linewidth=0.25,
+            edgecolors="#ffffff60" if radius_km <= 100 else "none",
+            linewidth=0.25 if radius_km <= 100 else 0,
             zorder=3,
         )
+    _draw_hazard_zones(ax, data)
 
     _draw_line_collection(ax, coastline_lines, color="#6b8794", linewidth=0.75, alpha=0.82, zorder=4.1, radius_km=radius_km)
     _draw_line_collection(ax, water, color="#78b8cf", linewidth=0.55, alpha=0.92, zorder=4.2, radius_km=radius_km)
@@ -301,7 +421,7 @@ def write_composite_map_png(
     _draw_line_collection(ax, roads, color="#b89f78", linewidth=0.75, alpha=0.72, zorder=4.5, radius_km=radius_km)
     _draw_line_collection(ax, rivers, color="#3f9ec0", linewidth=0.95, alpha=0.94, zorder=5, radius_km=radius_km)
 
-    for ring in np.arange(MAP_RING_STEP_KM, radius_km + 0.1, MAP_RING_STEP_KM):
+    for ring in _ring_distances(radius_km):
         circle = plt.Circle((0, 0), ring, fill=False, linewidth=0.8, linestyle="--", edgecolor="#90a4ae", alpha=0.8, zorder=8)
         ax.add_patch(circle)
         ax.text(
@@ -333,38 +453,31 @@ def write_composite_map_png(
             zorder=6,
         )
 
-    # Every model cell with an active surface phenomenon is rendered. This is
-    # intentionally not stride-sampled and not truncated to an arbitrary count:
-    # the symbol belongs to the exact GFS cell whose PRATE/category fields were read.
-    _draw_phenomena_cells(ax, data, pixel_size=pixel_size)
+    # Regional maps preserve every hazardous native cell in the coloured layer,
+    # then label representative original cells without crowding the overview.
+    reserved_boxes = _draw_city_labels(ax, cities, radius_km)
+    _draw_phenomena_cells(ax, data, pixel_size=pixel_size, reserved_boxes=reserved_boxes)
     _draw_visibility_labels(ax, data)
 
-    ax.scatter([0], [0], marker="+", s=110, color=POINT_COLOR, linewidths=2.0, zorder=12)
-    for name, cx, cy in cities:
-        if abs(cx) <= radius_km * 1.05 and abs(cy) <= radius_km * 1.05:
-            ax.scatter([cx], [cy], s=11, color="#37474f", zorder=7.5)
-            ax.text(
-                cx + 2.0,
-                cy + 1.2,
-                name,
-                fontsize=7.5,
-                color="#263238",
-                bbox={"boxstyle": "round,pad=0.08", "facecolor": "white", "edgecolor": "none", "alpha": 0.72},
-                zorder=7.5,
-            )
+    from matplotlib import patheffects
+    selected_point = ax.scatter([0], [0], marker="+", s=170, color=POINT_COLOR, linewidths=2.4, zorder=15)
+    selected_point.set_path_effects([patheffects.withStroke(linewidth=5.2, foreground="white")])
 
     limit = radius_km * 1.08
     ax.set_xlim(-limit, limit)
     ax.set_ylim(-limit, limit)
     ax.set_aspect("equal", adjustable="box")
-    tick_step = 25 if radius_km <= 60 else 50
+    tick_step = next(value for value in (25, 50, 100, 200, 250, 500) if value >= radius_km/2)
     ticks = np.arange(-math.floor(radius_km / tick_step) * tick_step, radius_km + 0.1, tick_step)
     ax.set_xticks(ticks)
     ax.set_yticks(ticks)
     ax.grid(True, color="#eceff1", linewidth=0.7, zorder=0)
     ax.tick_params(labelsize=8, colors="#607d8b")
-    ax.set_xlabel("Расстояние от центра, км", fontsize=9, color="#607d8b")
-    ax.set_ylabel("км от центра", fontsize=9, color="#607d8b")
+    ax.text(.015, .015, "км от точки", transform=ax.transAxes, fontsize=8,
+            color="#526779", bbox=dict(fc="white", ec="none", alpha=.8, pad=2), zorder=12)
+    ax.annotate("Север", xy=(.95, .97), xytext=(.95, .91), xycoords="axes fraction",
+                ha="center", va="center", fontsize=8, color="#263238",
+                arrowprops=dict(arrowstyle="-|>", color="#263238"), zorder=12)
     from forecast_presentation import forecast_run_label
     title = f"{point.label} · прогноз на {data['valid_time']:%d.%m.%Y %H:%M} UTC"
     subtitle = f"{forecast_run_label(data['run'])} · +{data['lead_hour']} ч · радиус {int(radius_km)} км"
@@ -376,14 +489,14 @@ def write_composite_map_png(
         footer += " · " + str(overlay_footer)
     if data.get("precip_source") == "PRATE integrated":
         footer += " · Оценка осадков по интенсивности"
-    fig.text(.045, .042, footer, fontsize=9.3, color="#526779")
+    fig.text(.045, .028, footer, fontsize=9.3, color="#526779")
     if data.get("missing"):
         import textwrap
         names = {"ветер_500": "ветер на 500 гПа", "CAPE/CIN 180–0 hPa": "параметры конвекции"}
         missing = ", ".join(names.get(k, k) for k in sorted(data["missing"]))
-        fig.text(.045, .031, textwrap.fill("Нет данных — " + missing, 101),
+        fig.text(.045, .017, textwrap.fill("Нет данных — " + missing, 101),
                  va="top", fontsize=8.6, color="#526779")
-    fig.subplots_adjust(left=.08, right=.985, top=.92, bottom=.28)
+    fig.subplots_adjust(left=.065, right=.985, top=.915, bottom=.245)
     fig.savefig(path, dpi=dpi, facecolor="white")
     plt.close(fig)
     try:
@@ -400,10 +513,7 @@ def write_composite_map_gif(
     path: Path | None = None,
     progress_callback: ProgressCallback | None = None,
 ) -> Path:
-    if not frames:
-        raise GfsProfileError("Нет кадров для анимации")
-    if len(frames) > MAP_MAX_ANIMATION_FRAMES:
-        raise GfsProfileError(f"Для Telegram-анимации допускается не больше {MAP_MAX_ANIMATION_FRAMES} кадров")
+    validate_composite_map_frames(frames)
     if path is None:
         first = frames[0]
         path = CACHE_DIR / f"map_{first['run'].date}_{first['run'].cycle}_anim_{int(time.time())}.gif"

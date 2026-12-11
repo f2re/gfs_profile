@@ -138,6 +138,7 @@ class TelegramFlowSmokeTests(unittest.TestCase):
             "wiz:map:from:",
             "wiz:map:to:",
             "wiz:map:step:",
+            "wiz:map:radius:",
             "wiz:map:basemap:",
             "wiz:run",
             "wiz:point",

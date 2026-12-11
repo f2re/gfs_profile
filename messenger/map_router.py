@@ -10,6 +10,7 @@ from forecast_menu import UNVERIFIED_TIME_TEXT
 from forecast_time import forecast_lead_label, forecast_range_lines
 
 from geocode import GeoPoint
+from composite_map import MAP_RADIUS_CHOICES
 
 from .callback_codec import CallbackCodecError, decode_callback, encode_callback
 from .icing_router import IcingMessengerRouter
@@ -30,7 +31,7 @@ from .user_recipes import RecipeLimitError, UserRecipe
 
 MAP_MODES = (("gif", "Анимация"), ("single", "Одна карта"), ("series", "Серия PNG"))
 MAP_BASEMAP_CHOICES = (("places", "Города"), ("basic", "База"), ("roads", "Дороги"), ("water", "Вода"))
-MAP_RADII = (50, 100)
+MAP_RADII = MAP_RADIUS_CHOICES
 
 
 def _point(recipe: UserRecipe) -> GeoPoint | None:
@@ -86,7 +87,7 @@ def _card_text(point: Any, params: dict[str, Any], run=None) -> str:
         "🗺️ Композитная карта GFS\n"
         f"📍 {getattr(point, 'label', 'точка')}\n"
         f"Режим: {mode}\nПериод: {period}\n{timing}\n"
-        f"Радиус: {int(params['radius'])} км\nПодложка: {dict(MAP_BASEMAP_CHOICES).get(params['basemap'], params['basemap'])}\n\n"
+        f"Охват карты: {params['radius']:g} км от точки\nПодложка: {dict(MAP_BASEMAP_CHOICES).get(params['basemap'], params['basemap'])}\n\n"
         "Слои: осадки, облачность, гроза, ветер 500 гПа, явления и видимость."
     )
 
@@ -102,7 +103,8 @@ def _keyboard(params: dict[str, Any], run=None) -> UiKeyboard:
         [UiButton(("✓ " if mode == key else "") + label, "callback", encode_callback("map", "mode", key)) for key, label in MAP_MODES],
         *[time_buttons[index:index + 2] for index in range(0, len(time_buttons), 2)],
         [UiButton(("✓ " if int(params["step"]) == value else "") + f"шаг {value}ч", "callback", encode_callback("map", "step", value)) for value in MAP_STEPS],
-        [UiButton(("✓ " if int(params["radius"]) == value else "") + f"{value} км", "callback", encode_callback("map", "radius", value)) for value in MAP_RADII],
+        *[[UiButton(("✓ " if params["radius"] == value else "") + f"{value} км", "callback", encode_callback("map", "radius", value))
+           for value in MAP_RADII[index:index+3]] for index in range(0, len(MAP_RADII), 3)],
         [UiButton(("✓ " if params["basemap"] == key else "") + label, "callback", encode_callback("map", "base", key)) for key, label in MAP_BASEMAP_CHOICES],
         [UiButton("📍 Другая точка", "callback", encode_callback("map", "point")), UiButton("✖️ Отмена", "callback", encode_callback("map", "cancel"))],
         [UiButton("❄️ Обледенение по району", "callback", encode_callback("product", "open", "icing"))],
@@ -249,7 +251,7 @@ class MapMessengerRouter(IcingMessengerRouter):
                 elif data.action == "step":
                     value = int(data.value or ""); assert value in MAP_STEPS; p["step"] = value
                 elif data.action == "radius":
-                    value = int(data.value or ""); assert value in MAP_RADII; p["radius"] = value
+                    value = int(data.value or ""); assert value in (*MAP_RADII, 50); p["radius"] = value
                 else:
                     value = str(data.value); assert value in {item[0] for item in MAP_BASEMAP_CHOICES}; p["basemap"] = value
                 p = _params(p)

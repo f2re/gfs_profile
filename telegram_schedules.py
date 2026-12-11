@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from composite_map_config import MAP_RADIUS_KM
+
 from feature_flags import product_available, require_product
 
 """Persistent per-user scheduler for Telegram weather products.
@@ -519,7 +521,7 @@ def schedule_spec_from_product_state(state: dict[str, object]) -> dict[str, obje
             "to": int(state.get("to", 24)),
             "time_step": int(state.get("time_step", 6)),
             "basemap": str(state.get("basemap", "places")),
-            "radius": float(state.get("radius", 100)),
+            "radius": float(state.get("radius", MAP_RADIUS_KM)),
         }
     else:
         raise ScheduleError("Этот продукт пока нельзя добавить в расписание")
@@ -943,7 +945,7 @@ async def execute_schedule(application, namespace: dict[str, Any], item: Product
                 lead_to=int(params.get("to", 24)) if mode in {"series", "gif"} else lead,
                 step=int(params.get("time_step", 6)),
                 animate=mode == "gif",
-                radius_km=float(params.get("radius", 100)),
+                radius_km=float(params.get("radius", MAP_RADIUS_KM)),
                 mode=mode,
                 basemap=str(params.get("basemap", "places")),
             )

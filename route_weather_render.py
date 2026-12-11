@@ -20,8 +20,9 @@ from icing_render import _axis_edges, _boundary, _projector
 LAYERS = ("clouds", "precip", "icing", "thunder", "wind")
 LAYER_NAMES = {
     "clouds": "Облачность", "precip": "Осадки", "icing": "Обледенение",
-    "thunder": "Условия грозы", "wind": "Сильный ветер",
+    "thunder": "Условия грозы", "wind": "Сильный ветер", "hazards": "Осадки и АЯ",
 }
+HAZARD_STYLES = {"icing": ("#1675B5", "..."), "thunder": ("#8A3896", "xx"), "wind": ("#D45C25", "///")}
 INK, MUTED, PAPER = "#19384C", "#526C7D", "#F7FAFC"
 ROUTE, PREVIOUS = "#153E57", "#7D3980"
 UNKNOWN, GROUND, CONFLICT = "#D9E0E5", "#EAD9BD", "#F6D8AF"
@@ -38,6 +39,9 @@ def _field(frame, name, default=None):
 
 def layer_spec(request, layer):
     """Exact scales and human-readable units for the values supplied by the core."""
+    if layer == "hazards":
+        return {**layer_spec(request, "precip"), "context": "Осадки, мм/ч · вместе с зонами АЯ",
+                "note": "Зелёный — осадки; серый фон — облачность. Цветная штриховка — опасные явления."}
     if layer == "clouds":
         return dict(field="cloud_pct", bounds=[0, 20, 40, 60, 80, 101],
                     colors=["#F4F7F9", "#DCE6EB", "#BCCDD7", "#829DAC", "#496B80"],
@@ -83,8 +87,12 @@ def layer_description(request, layer):
         "icing": "Давление выбранного уровня постоянно. Его высота над землёй меняется по району и времени. Индекс диагностический, его шкала не выражает вероятность в процентах.",
         "thunder": "Сигнал вычислен из параметров конвекции и интенсивности осадков. Штриховка отмечает недостающие данные или неполную оценку.",
         "wind": "Пунктирный фиолетовый контур показывает зону превышения в предыдущий срок. Он позволяет сравнить положение и размер зон. Стрелки скорости перемещения не рассчитываются.",
+        "hazards": f"Синие точки — обледенение на {request['level']:g} гПа, фиолетовые кресты — условия грозы, оранжевые штрихи — {'порывы' if request.get('wind_field') == 'gust' else 'ветер на 10 м'} от {request['wind']:g} м/с. Штриховки могут перекрываться. Серая штриховка — неполные данные; подробная оценка доступна в отдельных слоях.",
     }
-    return spec["context"] + ". " + spec["note"] + " " + extras[layer]
+    extra = extras[layer]
+    if layer == "hazards":
+        extra += " Коричневые штрихи — выбранный уровень под землёй; обледенение на нём здесь не оценивается."
+    return spec["context"] + ". " + spec["note"] + " " + extra
 
 
 def _validate(data):
@@ -160,6 +168,61 @@ def _mask(frame, name, shape):
     if result.shape != shape:
         raise GfsProfileError("Маска карты имеет другой размер")
     return result
+
+
+def composite_quality(frame, request):
+    """Preserve missing/partial coverage separately from the positive overlays."""
+    missing = np.zeros_like(frame.lat, dtype=bool)
+    labels = []
+    for layer in LAYERS:
+        _, _, _, _, unknown, partial, conflict = layer_arrays(frame, request, layer)
+        # A bounded diagnostic can prove a signal/absence with incomplete
+        # predictors. Report that provenance without hatching the entire
+        # regional map as unknown. Unresolved cells retain spatial hatching.
+        missing |= unknown | conflict
+        if np.any(unknown | partial | conflict):
+            labels.append(LAYER_NAMES[layer].lower())
+    return missing, labels
+
+
+def _draw_composite_fields(ax, frame, request, xx, yy, clip):
+    """Keep every native positive cell, including overlapping and off-route zones."""
+    from matplotlib.colors import BoundaryNorm, ListedColormap
+
+    for layer in ("clouds", "precip"):
+        _, values, *_ = layer_arrays(frame, request, layer)
+        minimum = 20 if layer == "clouds" else .1
+        values = np.ma.masked_where(values < minimum, values)
+        spec = layer_spec(request, layer)
+        colors = (["#FFFFFF", "#E8ECEF", "#DAE0E4", "#CBD3D9", "#B9C4CD"]
+                  if layer == "clouds" else spec["colors"])
+        cmap = ListedColormap(colors)
+        mesh = ax.pcolormesh(xx, yy, values, cmap=cmap, norm=BoundaryNorm(spec["bounds"], cmap.N),
+                            shading="flat", zorder=2 if layer == "clouds" else 2.3)
+        mesh.set_gid("route_weather_composite_"+layer)
+        mesh.set_clip_path(clip)
+    ground = _mask(frame, "ground_mask", np.asarray(frame.lat).shape)
+    if ground.any():
+        overlay = ax.pcolor(xx, yy, np.ma.masked_where(~ground, np.ones_like(ground, dtype=float)),
+                            cmap=ListedColormap(["#FFFFFF00"]), edgecolors="#9F7449", linewidth=0,
+                            hatch="\\\\", shading="flat", zorder=3.8)
+        overlay.set_gid("route_weather_composite_ground")
+        overlay.set_clip_path(clip)
+    for layer, (color, hatch) in HAZARD_STYLES.items():
+        values, visible, *_ = layer_arrays(frame, request, layer)
+        positive = values >= request["wind"] if layer == "wind" else values > 0
+        shown = np.ma.masked_where(np.ma.getmaskarray(visible) | ~positive, np.ones_like(values))
+        overlay = ax.pcolor(xx, yy, shown, cmap=ListedColormap(["#FFFFFF00"]),
+                            edgecolors=color, linewidth=0, hatch=hatch, shading="flat", zorder=4)
+        overlay.set_gid("route_weather_composite_"+layer)
+        overlay.set_clip_path(clip)
+    missing, _ = composite_quality(frame, request)
+    if missing.any():
+        overlay = ax.pcolor(xx, yy, np.ma.masked_where(~missing, np.ones_like(missing, dtype=float)),
+                            cmap=ListedColormap(["#FFFFFF00"]), edgecolors="#8F9BA5", linewidth=0,
+                            hatch="--", shading="flat", zorder=4.2)
+        overlay.set_gid("route_weather_composite_missing")
+        overlay.set_clip_path(clip)
 
 
 def _grid(ax, bbox, project, clip=None):
@@ -297,7 +360,8 @@ def render_route_weather_frame(data, frame, layer, path, *, previous=None, index
     out = Path(path)
     out.parent.mkdir(parents=True, exist_ok=True)
     project = _projector(data.bbox)
-    outline, height, rect = _map_layout(data.bbox, project)
+    ground_key = layer == "hazards" and any(_mask(f, "ground_mask", np.asarray(f.lat).shape).any() for f in data.frames)
+    outline, height, rect = _map_layout(data.bbox, project, footer=1.65 if ground_key else 1.42)
     x, y = project(np.asarray(frame.lon), np.asarray(frame.lat))
     xx, yy = project(*np.meshgrid(_axis_edges(np.asarray(frame.lon)[0]), _axis_edges(np.asarray(frame.lat)[:, 0])))
     with _RENDER_LOCK:
@@ -312,10 +376,10 @@ def render_route_weather_frame(data, frame, layer, path, *, previous=None, index
                 if align == "left":
                     _fit_text(fig, artist, width=.97-x)
                 return artist
-            def key(xpos, ypos, color, text, hatch=None):
+            def key(xpos, ypos, color, text, hatch=None, edge=MUTED):
                 fig.add_artist(Rectangle((xpos, (ypos-.045)/height), .024, .09/height,
                                          transform=fig.transFigure, facecolor=color, hatch=hatch,
-                                         edgecolor=MUTED, lw=.35))
+                                         edgecolor=edge, lw=.35))
                 label(ypos, text, 9.8, x=xpos+.033)
             kicker = ("ТЕСТОВЫЕ ДАННЫЕ · " if is_synthetic(data) else "ОБЗОР РАЙОНА · ") + LAYER_NAMES[layer].upper()
             label(height-.13, kicker, 10.3, color=MUTED, weight="bold")
@@ -327,17 +391,22 @@ def render_route_weather_frame(data, frame, layer, path, *, previous=None, index
             clip = PathPatch(MplPath(outline), fc="#FFFFFF", ec="#B9C9D3", lw=.8)
             ax.add_patch(clip)
             draw_basemap(ax, data.bbox, project, clip)
-            cmap = ListedColormap(spec["colors"])
-            mesh = ax.pcolormesh(xx, yy, visible, cmap=cmap, norm=BoundaryNorm(spec["bounds"], cmap.N), shading="flat", zorder=2)
-            mesh.set_gid("route_weather_field")
-            mesh.set_clip_path(clip)
-            for mask, color, name in ((ground, GROUND, "ground"), (unknown, UNKNOWN, "unknown"), (conflict, CONFLICT, "conflict")):
+            if layer == "hazards":
+                _draw_composite_fields(ax, frame, data.request, xx, yy, clip)
+            else:
+                cmap = ListedColormap(spec["colors"])
+                mesh = ax.pcolormesh(xx, yy, visible, cmap=cmap, norm=BoundaryNorm(spec["bounds"], cmap.N), shading="flat", zorder=2)
+                mesh.set_gid("route_weather_field")
+                mesh.set_clip_path(clip)
+            quality_masks = () if layer == "hazards" else ((ground, GROUND, "ground"), (unknown, UNKNOWN, "unknown"), (conflict, CONFLICT, "conflict"))
+            for mask, color, name in quality_masks:
                 if np.any(mask):
                     overlay = ax.pcolormesh(xx, yy, np.ma.masked_where(~mask, np.ones(shape)),
                                            cmap=ListedColormap([color]), shading="flat", zorder=3.2)
                     overlay.set_gid("route_weather_"+name)
                     overlay.set_clip_path(clip)
-            for mask, hatching, color in ((unknown, "///", "#8196A4"), (partial, ".", "#8DA0AC"), (conflict, "xx", "#9B7449")):
+            hatches = () if layer == "hazards" else ((unknown, "///", "#8196A4"), (partial, ".", "#8DA0AC"), (conflict, "xx", "#9B7449"))
+            for mask, hatching, color in hatches:
                 if np.any(mask):
                     hatch = ax.contourf(x, y, mask.astype(float), levels=[.5, 1.5], colors="none", hatches=[hatching], zorder=3.5)
                     hatch.set_edgecolor(color)
@@ -369,9 +438,23 @@ def render_route_weather_frame(data, frame, layer, path, *, previous=None, index
                           align="left" if j == 0 else "right" if j == len(spec["colors"]) else "center")
             context = data.request.get("context", 500)
             label(.78, f"Обзор {context:g} км · серый пунктир — коридор ±{data.request['corridor']:g} км", 9.8, weight="bold")
-            key(.03, .57, UNKNOWN, "нет данных", "///")
+            if layer == "hazards":
+                if ground_key:
+                    key(.03, 1.52, "white", f"Коричневые штрихи — {data.request['level']} гПа под землёй", "\\\\", edge="#9F7449")
+                key(.03, .57, "white", f"Обледенение · {data.request['level']} гПа", "...", edge=HAZARD_STYLES["icing"][0])
+                key(.51, .57, "white", "Условия грозы", "xx", edge=HAZARD_STYLES["thunder"][0])
+                key(.03, .37, "white", f"{'Порывы' if data.request.get('wind_field') == 'gust' else 'Ветер 10 м'} ≥{data.request['wind']:g} м/с", "///", edge=HAZARD_STYLES["wind"][0])
+                key(.51, .37, "#CBD3D9", "Облачность")
+                missing, incomplete = composite_quality(frame, data.request)
+                label(.17, "Серая штриховка — неполные данные; подробности в отдельных слоях" if missing.any()
+                      else "Неполные входы: " + ", ".join(incomplete) + "; доступные сигналы показаны" if incomplete
+                      else "Зоны могут перекрываться. Время кадра относится ко всей карте", 9.7, color=MUTED)
+            else:
+                key(.03, .57, UNKNOWN, "нет данных", "///")
             if layer == "icing":
                 key(.35, .57, GROUND, "уровень под землёй")
+            elif layer == "hazards":
+                pass
             elif layer == "wind" and previous_contour:
                 fig.add_artist(Line2D([.35, .41], [.57/height, .57/height], transform=fig.transFigure, color=PREVIOUS, lw=1.5, ls="--"))
                 label(.57, f"зона на {previous.valid_time_utc:%d.%m %H:%M} UTC", 9.8, x=.43)
@@ -379,7 +462,9 @@ def render_route_weather_frame(data, frame, layer, path, *, previous=None, index
                 label(.57, "точки — неполная оценка", 9.8, x=.35)
             else:
                 label(.57, "Погода видна по всей карте", 9.8, x=.35)
-            if layer == "icing":
+            if layer == "hazards":
+                pass
+            elif layer == "icing":
                 if np.any(conflict):
                     key(.03, .37, CONFLICT, "Кресты — холодная вода при 0% облачности", "xx")
                 elif np.any(partial):

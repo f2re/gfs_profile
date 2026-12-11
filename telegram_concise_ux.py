@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from composite_map_config import MAP_RADIUS_KM
+
 """Compact Telegram copy and stage-aware keyboards.
 
 The reply keyboard with location sharing exists only while the bot is waiting
@@ -108,7 +110,7 @@ def params_text(state: dict[str, object]) -> str:
         else:
             period = f"+{int(state.get('from', 0))}…+{int(state.get('to', 24))} ч · шаг {int(state.get('time_step', 6))} ч"
             mode_label = "анимация" if mode == "gif" else "серия PNG"
-        body = f"🗺️ Карта\n{point}\n{mode_label} · {period} · радиус {int(state.get('radius', 100))} км"
+        body = f"🗺️ Карта\n{point}\n{mode_label} · {period} · радиус {int(state.get('radius', MAP_RADIUS_KM))} км"
     else:
         body = f"Параметры\n{point}"
     timing = wizard_forecast_text(state)

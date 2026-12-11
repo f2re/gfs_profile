@@ -70,7 +70,8 @@ class RouteMapServiceTests(unittest.TestCase):
                 seen.append((origin, destination, value, kwargs["run"], kwargs["cancel_event"]))
                 kwargs["progress_callback"]({"stage": "download", "message": "Загружаю данные", "index": 1, "total": 2})
                 return SimpleNamespace(run=actual_run, request=value, bbox=(37, 38, 54, 56), distance_km=175,
-                    frames=[SimpleNamespace(valid_time_utc=actual_run.run_datetime_utc + timedelta(hours=lead))
+                    frames=[SimpleNamespace(valid_time_utc=actual_run.run_datetime_utc + timedelta(hours=lead),
+                            lat=[[55., 55.], [54., 54.]], fields={}, corridor_mask=[[True, True], [True, True]])
                             for lead in (24, 27)])
 
             def render(data, **kwargs):

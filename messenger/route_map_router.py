@@ -232,8 +232,8 @@ class RouteMapMessengerRouter(MeteogramMessengerRouter):
             text+=forecast_run_label(run)+"\n"+forecast_valid_range_label(run.run_datetime_utc+timedelta(hours=p["from"]),run.run_datetime_utc+timedelta(hours=p["to"]))+"\n"
         else:
             text+="Цикл и календарные сроки уточнятся при проверке данных.\n"
-        if p["layer"] in {"icing","all"}:text+=f"Обледенение на {p['level']} гПа\n"
-        if p["layer"] in {"wind","all"}:text+=("Порывы у земли" if p["wind_field"]=="gust" else "Ветер на 10 м")+f" от {p['wind']:g} м/с\n"
+        if p["layer"] in {"icing","all","hazards"}:text+=f"Обледенение на {p['level']} гПа\n"
+        if p["layer"] in {"wind","all","hazards"}:text+=("Порывы у земли" if p["wind_field"]=="gust" else "Ветер на 10 м")+f" от {p['wind']:g} м/с\n"
         text+="Время кадра относится ко всей карте."
         rows=[[b("▶️ Построить","r"),b("☁️ Выбрать слой","l")],
               [b("🕒 Начало","f"),b("🕒 Конец","t")],
@@ -281,7 +281,8 @@ class RouteMapMessengerRouter(MeteogramMessengerRouter):
             elif action=="c":
                 await self._route_map_card(event,gateway,origin,destination,p,run)
             elif action=="l":
-                buttons=[b(("✓ " if key==p["layer"] else "")+label,"c",{**p,"layer":key}) for key,label in LAYERS.items()]
+                keys=("hazards", *(key for key in LAYERS if key != "hazards"))
+                buttons=[b(("✓ " if key==p["layer"] else "")+LAYERS[key],"c",{**p,"layer":key}) for key in keys]
                 await self._route_map_page(event,gateway,origin,destination,p,run,"Что показать на карте",[buttons[i:i+2] for i in range(0,len(buttons),2)]+[[b("⬅️ Назад","c")]])
             elif action=="v":
                 text=("Охват карты\nВыберите, сколько километров вокруг маршрута показать для обзора подходящих зон.\n"

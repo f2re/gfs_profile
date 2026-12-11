@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from composite_map_config import MAP_RADIUS_KM
+
 """User-oriented Telegram flow with persistent defaults and quick actions.
 
 The module is installed as a compatibility layer around the existing handlers.
@@ -139,14 +141,14 @@ def _map_variant_payload(state: Mapping[str, Any], mode: str) -> dict[str, Any]:
         return {
             "lead": int(state.get("lead", 24)),
             "basemap": str(state.get("basemap", "places")),
-            "radius": int(state.get("radius", 100)),
+            "radius": float(state.get("radius", MAP_RADIUS_KM)),
         }
     return {
         "from": int(state.get("from", 0)),
         "to": int(state.get("to", 48)),
         "time_step": int(state.get("time_step", 3)),
         "basemap": str(state.get("basemap", "places")),
-        "radius": int(state.get("radius", 100)),
+        "radius": float(state.get("radius", MAP_RADIUS_KM)),
     }
 
 
@@ -489,7 +491,7 @@ def _params_from_request(
                 "to": values.get("to", lead_to or 48),
                 "time_step": values.get("step", 3),
                 "basemap": values.get("basemap", "places"),
-                "radius": values.get("radius", 100),
+                "radius": values.get("radius", MAP_RADIUS_KM),
             },
         )
     return default_product_params(canonical)
@@ -507,9 +509,9 @@ def _map_command_options(params: Mapping[str, Any], raw: str) -> str:
             f"step={int(value.get('time_step', 3))} mode={mode}"
         )
     if not re.search(r"(?:^|\s)radius=", raw, re.IGNORECASE):
-        radius = int(value.get("radius", 100))
-        if radius != 100:
-            options += f" radius={radius}"
+        radius = float(value.get("radius", MAP_RADIUS_KM))
+        if radius != MAP_RADIUS_KM:
+            options += f" radius={radius:g}"
     if not re.search(r"(?:^|\s)(?:basemap|base|подложка)=", raw, re.IGNORECASE):
         basemap = str(value.get("basemap", "places"))
         if basemap != "places":

@@ -12,13 +12,29 @@ import numpy as np
 
 from route_weather_render import (
     LAYER_NAMES, _field, _previous_wind, is_synthetic, layer_arrays,
-    layer_description, layer_spec,
+    layer_description, layer_spec, composite_quality,
 )
 
 
 def _frame_legend(data, layer, index):
     """Describe the renderer's masks and exact frame, without changing the data."""
     frame = data.frames[index]
+    if layer == "hazards":
+        missing, labels = composite_quality(frame, data.request)
+        keys = [{"kind": "icing-zone", "text": f"Обледенение · {data.request['level']:g} гПа"},
+                {"kind": "thunder-zone", "text": "Условия грозы"},
+                {"kind": "wind-zone", "text": ("Порывы" if data.request.get("wind_field") == "gust" else "Ветер на 10 м") + f" ≥{data.request['wind']:g} м/с"},
+                {"kind": "cloud-zone", "text": "Серый фон — общая облачность"}]
+        notes = ["Каждый вид штриховки отмечает свой сигнал. В одной ячейке могут сочетаться несколько явлений."]
+        _, _, _, ground, *_ = layer_arrays(frame, data.request, "icing")
+        if ground.any():
+            keys.append({"kind": "pressure-ground", "text": f"{data.request['level']:g} гПа под землёй"})
+            notes.append("Коричневые штрихи: выбранный уровень ниже поверхности земли. Обледенение на этом уровне там не оценивается.")
+        if missing.any():
+            keys.append({"kind": "composite-missing", "text": "Серая штриховка — неполные данные"})
+        if labels:
+            notes.append("Пропуски или неполная оценка: " + ", ".join(labels) + ". Подробности показаны в отдельных слоях.")
+        return {"keys": keys, "notes": notes}
     _, _, corridor, ground, unknown, partial, conflict = layer_arrays(frame, data.request, layer)
     keys = [{"kind": "unknown", "text": "Нет данных"}]
     notes = []
@@ -52,6 +68,7 @@ def _frame_legend(data, layer, index):
 
 def write_route_weather_html(data, images_by_layer, path, *, map_images_by_layer=None):
     """Embed the generated PNGs without external scripts, tiles or network calls."""
+    from weather_map_timing import route_signal_timings
     title = f"{data.origin.label} → {data.destination.label}"
     intervals = []
     for frame in data.frames:
@@ -79,6 +96,9 @@ def write_route_weather_html(data, images_by_layer, path, *, map_images_by_layer
         "times": [f"{f.valid_time_utc:%d.%m.%Y %H:%M} UTC · +{f.lead_hour} ч" for f in data.frames],
         "leads": [f.lead_hour for f in data.frames],
         "convectiveIntervals": intervals,
+        "signalTiming": [{**row, "view_layer_index": next((i for i, item in enumerate(layers) if item["id"] == row["id"]),
+                           next((i for i, item in enumerate(layers) if item["id"] == "hazards"), None))}
+                         for row in route_signal_timings(data)],
     }
     safe_json = json.dumps(record, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
     options = "".join(f'<option value="{i}">{html.escape(item["label"])}</option>' for i, item in enumerate(record["layers"]))
@@ -110,6 +130,7 @@ button:disabled{opacity:.45;cursor:default}button:focus-visible,select:focus-vis
 #frame{display:block;width:100%;height:100%;object-fit:contain;margin:auto}.stage.native #frame{width:auto;height:auto;max-width:none}.map-legend{overflow:auto;padding:6px 3px;font-size:13px;min-width:0}.map-legend h2{font-size:15px;line-height:1.35;margin:0 0 12px}.map-legend p{margin:8px 0}.scale-colors{display:flex;height:14px;border:1px solid #cbd8df}.scale-colors span{flex:1;min-width:0}.scale-labels{position:relative;height:20px;margin-top:3px;font-size:11px}.scale-labels span{position:absolute;transform:translateX(-50%);white-space:nowrap}.map-keys{list-style:none;margin:8px 0;padding:0}.map-keys li{display:flex;gap:8px;align-items:center;margin:6px 0}.symbol{display:inline-block;flex:0 0 27px;height:13px;border:1px solid #8a9ba6}.symbol.unknown{background:repeating-linear-gradient(135deg,#8196a4 0 1px,#d9e0e5 1px 5px)}.symbol.ground{background:#ead9bd}.symbol.conflict{background:repeating-linear-gradient(45deg,transparent 0 5px,#9b7449 5px 6px),repeating-linear-gradient(-45deg,#f6d8af 0 5px,#9b7449 5px 6px)}.symbol.partial{background:radial-gradient(#8da0ac 1px,transparent 1px) 0 0/4px 4px}.symbol.route{height:0;border:0;border-top:3px solid #153e57}.symbol.corridor{height:0;border:0;border-top:2px dashed #718796}.symbol.previous-zone{height:0;border:0;border-top:2px dashed #7d3980}.legend-note{font-weight:600}.legend-extra,.method-time{font-size:12px}.method-time:empty,.legend-extra:empty{display:none}.scope-key{border-top:1px solid #dce6ec;padding-top:7px}
 .caption{font-size:14px;margin:10px 0 4px}.count{font-size:13px;color:#527182;margin-left:auto}.view-options{margin-top:5px;flex-shrink:0}details{border-top:1px solid #dce6ec;margin-top:12px;padding-top:9px;font-size:14px}summary{cursor:pointer;font-weight:650}details p{margin-top:8px}details h2{font-size:16px;margin-top:20px}code{background:#edf3f6;padding:2px 4px;border-radius:4px}table{width:100%;border-collapse:collapse;font-size:13px}th,td{padding:7px;text-align:left;border-bottom:1px solid #dce6ec}.table-wrap{overflow:auto}
 footer{font-size:12px;padding-top:7px}.toggle{display:inline-flex;align-items:center;gap:7px;font-size:13px;min-height:30px}.toggle input{width:18px;height:18px}
+.symbol.icing-zone{background:radial-gradient(#1675b5 1px,transparent 1px) 0 0/4px 4px;border-color:#1675b5}.symbol.thunder-zone{background:repeating-linear-gradient(45deg,transparent 0 5px,#8a3896 5px 6px),repeating-linear-gradient(-45deg,white 0 5px,#8a3896 5px 6px);border-color:#8a3896}.symbol.wind-zone{background:repeating-linear-gradient(135deg,#d45c25 0 1px,white 1px 5px);border-color:#d45c25}.symbol.cloud-zone{background:#cbd3d9}.symbol.pressure-ground{background:repeating-linear-gradient(45deg,#9f7449 0 1px,white 1px 5px);border-color:#9f7449}.symbol.composite-missing{background:repeating-linear-gradient(0deg,#8f9ba5 0 1px,white 1px 5px)}.timing{border-top:1px solid #dce6ec;margin-top:12px;padding-top:8px}.timing h2{font-size:17px;margin:4px 0}.timing p{font-size:13px}.timing button{font-size:12px}.expanded .timing{display:none}
 body.map-expanded{overflow:hidden}.panel.expanded{position:fixed;inset:0;z-index:100;display:flex;flex-direction:column;padding:8px;border-radius:0}.expanded .viewer-tools{position:static;flex-shrink:0}.expanded .map-layout{flex:1;min-height:0}.expanded .stage{height:100%;min-height:0}.expanded .stage.native #frame{width:auto;height:auto;max-width:none}.expanded details{display:none}
 @media(max-width:700px){header,main,footer{padding:8px}.panel{padding:6px}.controls{gap:5px}.controls select{min-width:0}button,select{padding:6px 8px}.layer-label,.speed-label{display:none}#layer{flex:1;min-width:140px}#expand{font-size:13px;margin-left:0}#speed{max-width:116px;font-size:13px}#play{min-width:102px}.time{font-size:15px}.limits{font-size:10px}.context{font-size:12px}.panel.expanded{padding:6px}.count{font-size:12px}.toggle{font-size:12px}.map-layout{display:flex;flex-direction:column;gap:7px}.stage{flex:none;height:350px}.map-legend{padding:5px 2px;font-size:12px;overflow:visible}.map-legend h2{font-size:14px;margin-bottom:7px}.map-keys{display:flex;flex-wrap:wrap;gap:3px 12px;margin:4px 0}.map-keys li{margin:2px 0}.map-legend p{margin:5px 0}.expanded .stage{flex:0 1 auto}.expanded .map-legend{max-height:180px;flex:0 1 auto;overflow:auto}.scale-labels{height:17px}}
 @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto}}
@@ -121,6 +142,7 @@ body.map-expanded{overflow:hidden}.panel.expanded{position:fixed;inset:0;z-index
 <div class="map-layout" id="map-layout"><div class="stage" id="stage" tabindex="0" aria-label="Карта; в исходном размере доступна прокрутка"><img id="frame" alt="Карта погоды вокруг маршрута"></div>
 <aside class="map-legend" id="map-legend" aria-label="Легенда выбранного слоя"><h2 id="legend-context"></h2><div id="scale-colors" class="scale-colors"></div><div id="scale-labels" class="scale-labels"></div><p id="legend-note" class="legend-note"></p><ul id="frame-keys" class="map-keys"></ul><div id="legend-extra" class="legend-extra"></div><p id="method-time" class="method-time"></p><div class="scope-key"><ul class="map-keys"><li><i class="symbol route" aria-hidden="true"></i>А → Б — маршрут</li><li><i class="symbol corridor" aria-hidden="true"></i>Серый пунктир — коридор ±__CORRIDOR__ км</li></ul><p>Погода показана по всему району обзора __CONTEXT__ км. Сводки относятся к коридору.</p></div></aside></div>
 <div class="controls view-options" id="view-options"><label class="toggle"><input type="checkbox" id="native">Увеличить до исходного размера</label><span class="count" id="counter"></span></div>
+<section class="timing" aria-label="Время появления сигналов в коридоре"><h2>Первый сигнал в коридоре</h2><p>Сравнение выбранных сроков прогноза внутри ±__CORRIDOR__ км от пути. Между кадрами время уточняется в пределах шага; пропуски сохраняются как неизвестность.</p><div class="table-wrap"><table><thead><tr><th>Явление</th><th>По срокам GFS · UTC</th><th>Кадр</th></tr></thead><tbody id="timing-rows"></tbody></table></div></section>
 <details><summary>Обозначения и выбранный слой</summary><p id="description" class="caption"></p>
 <p>Погода показана во всём районе: видны и зоны за пределами пути. Буквы А и Б обозначают начало и конец маршрута. Серый пунктир очерчивает коридор оценки ±__CORRIDOR__ км; сводные максимумы и высота уровня считаются только внутри него. Обзор охватывает __CONTEXT__ км вокруг маршрута. Серая штриховка означает отсутствие данных. Бежевая область на карте обледенения означает, что выбранный уровень давления лежит ниже поверхности земли.</p>
 <p>Выберите слой и включите воспроизведение, чтобы увидеть изменение зон по срокам GFS. Кнопка «Развернуть карту» оставляет управление рядом с картой. В развёрнутом виде карта целиком помещается в окно; исходный размер позволяет рассмотреть ячейки и подписи с прокруткой. Escape возвращает обычный вид.</p>
@@ -137,7 +159,7 @@ body.map-expanded{overflow:hidden}.panel.expanded{position:fixed;inset:0;z-index
 <p>Первое условие — средняя за исходный интервал интенсивность конвективных осадков ≥ 0,5 мм/ч либо их мгновенная интенсивность ≥ 1,5 мм/ч. Второе — конвективная облачность ≥ 30% либо средняя конвективная интенсивность ≥ 1 мм/ч либо мгновенная ≥ 3 мм/ч.</p>
 <p>Накопление конвективных осадков делится на фактическую длину его интервала. Этот интервал показан под грозовой картой и может отличаться от шага анимации. Когда часть входов отсутствует, ядро проверяет, определён ли результат оставшимися данными. Определённый результат с неполными входами отмечается точками; неопределённый — серой штриховкой.</p>
 <h2>Ветер и изменение зон</h2><p>Скорость на 10 м равна √(u² + v²). Порывы — отдельное поле GFS у поверхности. Выбранный порог здесь __WIND__ м/с; тёплая заливка начинается с этого значения включительно. Фиолетовый пунктир показывает превышение на предыдущем доступном сроке того же расчёта.</p>
-<p>Последовательность кадров показывает изменение прогнозного поля. Она не вычисляет перенос зон, скорость их границ или время встречи с маршрутом. Между сроками нет искусственного движения или интерполяции. Узлы GFS 0,25° показаны собственными ячейками, без добавления деталей.</p>
+<p>Последовательность кадров показывает изменение прогнозного поля. Сводка отмечает первый выбранный срок с сигналом в коридоре. Скорость границ и время встречи с движущимся объектом не вычисляются. Между сроками нет искусственного движения или интерполяции. Узлы GFS 0,25° показаны собственными ячейками, без добавления деталей.</p>
 </details></section></main>
 <footer>Все изображения встроены в этот файл. Для просмотра не требуется подключение к сети.</footer>
 <script type="application/json" id="data">__DATA__</script><script>
@@ -148,10 +170,11 @@ let index=0,timer=null;
 range.max=data.times.length-1;q("start").textContent=data.times[0];q("end").textContent=data.times[data.times.length-1];
 function showLegend(current){const spec=current.legend, extra=current.frameLegend[index];q("legend-context").textContent=spec.context;q("legend-note").textContent=spec.note;q("scale-colors").replaceChildren();q("scale-labels").replaceChildren();spec.colors.forEach(color=>{const node=document.createElement("span");node.style.backgroundColor=color;q("scale-colors").append(node);});spec.labels.forEach((label,j)=>{const node=document.createElement("span");node.textContent=label;const category=current.id==="thunder";node.style.left=((category?(j+.5):j)*100/spec.colors.length)+"%";if(!category&&j===0)node.style.transform="none";if(!category&&j===spec.colors.length)node.style.transform="translateX(-100%)";q("scale-labels").append(node);});q("frame-keys").replaceChildren();extra.keys.forEach(key=>{const row=document.createElement("li"),symbol=document.createElement("i"),label=document.createElement("span");symbol.className="symbol "+key.kind;symbol.setAttribute("aria-hidden","true");label.textContent=key.text;row.append(symbol,label);q("frame-keys").append(row);});q("legend-extra").replaceChildren();extra.notes.forEach(note=>{const p=document.createElement("p");p.textContent=note;q("legend-extra").append(p);});}
 function fitView(){const stage=q("stage"), layout=q("map-layout"), frame=q("frame"), expanded=q("viewer").classList.contains("expanded");const room=Math.max(180,innerHeight-layout.getBoundingClientRect().top-q("view-options").getBoundingClientRect().height-16);if(innerWidth>700){layout.style.height=room+"px";stage.style.height="100%";}else{layout.style.height="auto";const ratio=frame.naturalWidth&&frame.naturalHeight?frame.naturalWidth/frame.naturalHeight:1;const legend=expanded?Math.min(180,q("map-legend").scrollHeight)+7:0;stage.style.height=Math.min(stage.clientWidth/ratio,Math.max(160,room-legend))+"px";}}
-function draw(){const current=data.layers[Number(layer.value)];q("frame").src=current.images[index];q("frame").alt=current.label+" · "+data.times[index];q("stage").classList.toggle("legacy-card",!current.mapOnly);q("time").textContent=data.times[index];q("description").textContent=current.description;q("method-time").textContent=current.id==="thunder"?data.convectiveIntervals[index]:"";q("counter").textContent="Срок "+(index+1)+" из "+data.times.length;range.value=index;q("previous").disabled=index===0;q("next").disabled=index===data.times.length-1;showLegend(current);fitView();}
+function draw(){const current=data.layers[Number(layer.value)];q("frame").src=current.images[index];q("frame").alt=current.label+" · "+data.times[index];q("stage").classList.toggle("legacy-card",!current.mapOnly);q("time").textContent=data.times[index];q("description").textContent=current.description;q("method-time").textContent=["thunder","hazards"].includes(current.id)?data.convectiveIntervals[index]:"";q("counter").textContent="Срок "+(index+1)+" из "+data.times.length;range.value=index;q("previous").disabled=index===0;q("next").disabled=index===data.times.length-1;showLegend(current);fitView();}
 function pause(){if(timer!==null)clearTimeout(timer);timer=null;play.textContent="▶ Смотреть";play.setAttribute("aria-pressed","false");}
 function tick(){index=(index+1)%data.times.length;draw();timer=setTimeout(tick,Number(q("speed").value));}
 function step(delta){pause();index=Math.max(0,Math.min(data.times.length-1,index+delta));draw();}
+data.signalTiming.forEach(row=>{const tr=document.createElement("tr"),name=document.createElement("td"),description=document.createElement("td"),jump=document.createElement("td");name.textContent=row.label;description.textContent=row.text;if(row.first_index!==null&&row.view_layer_index!==null){const button=document.createElement("button");button.textContent="Показать";button.setAttribute("aria-label","Показать первый сигнал: "+row.label);button.onclick=()=>{pause();index=row.first_index;layer.value=row.view_layer_index;draw();q("viewer").scrollIntoView({block:"start"});};jump.append(button);}tr.append(name,description,jump);q("timing-rows").append(tr);});
 play.onclick=()=>{if(timer!==null){pause();return;}if(data.times.length<2)return;play.textContent="Ⅱ Пауза";play.setAttribute("aria-pressed","true");timer=setTimeout(tick,Number(q("speed").value));};
 q("previous").onclick=()=>step(-1);q("next").onclick=()=>step(1);range.oninput=()=>{pause();index=Number(range.value);draw();};layer.onchange=draw;
 q("native").onchange=()=>{q("stage").classList.toggle("native",q("native").checked);fitView();};

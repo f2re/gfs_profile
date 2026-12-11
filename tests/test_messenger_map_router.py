@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from gfs_core import GfsRun
 
-from messenger.callback_codec import encode_callback
+from messenger.callback_codec import encode_callback, decode_callback
 from messenger.contracts import CommonProductResult, Location, NormalizedEvent, PlatformMessage
 from messenger.map_router import MapMessengerRouter
 from messenger.router import RouterDependencies
@@ -100,6 +100,35 @@ class MapRouterTests(unittest.IsolatedAsyncioTestCase):
         recipe = self.store.record_success("max", "42", "map", {"from": 0, "to": 48, "step": 3, "mode": "gif", "radius": 100, "basemap": "places"}, Point(label="Краснодар"))
         await self.router.handle(NormalizedEvent("max", "8", "CALLBACK", "42", "chat", callback_payload=encode_callback("recipe", "run", recipe.recipe_id), callback_id="8"), self.gateway)
         self.assertEqual(self.built[-1][-1], GfsRun("20261118", "00"))
+
+    async def test_regional_controls_and_repeat_keep_radius_on_all_platforms(self):
+        for platform in ("telegram", "max", "vk"):
+            with self.subTest(platform=platform):
+                gateway = Gateway(platform)
+                await self.router.handle(NormalizedEvent(platform, "r1", "COMMAND", "region", "chat",
+                    text="/map", command="map"), gateway)
+                await self.router.handle(NormalizedEvent(platform, "r2", "LOCATION", "region", "chat",
+                    location=Location(55.75, 37.62)), gateway)
+                state = self.router.sessions.get(platform, "region", "chat")
+                self.assertEqual(state.params["radius"], 500)
+                keyboard = gateway.calls[-1][2]
+                radius_rows = [[b for b in row if b.payload and decode_callback(b.payload).scope == "map"
+                                and decode_callback(b.payload).action == "radius"] for row in keyboard.rows]
+                radii = {int(decode_callback(b.payload).value) for row in radius_rows for b in row}
+                self.assertEqual(radii, {100, 250, 500, 750, 1000})
+                self.assertTrue(all(len(row) <= 3 for row in radius_rows))
+                for radius in (1000, 50, 750):
+                    await self.router.handle(NormalizedEvent(platform, f"r{radius}", "CALLBACK", "region", "chat",
+                        callback_payload=encode_callback("map", "radius", radius), callback_id=f"r{radius}"), gateway)
+                    self.assertEqual(state.params["radius"], radius)
+                await self.router.handle(NormalizedEvent(platform, "run", "CALLBACK", "region", "chat",
+                    callback_payload=encode_callback("map", "run"), callback_id="run"), gateway)
+                self.assertEqual(self.built[-1][5], 750)
+                recipe = self.store.latest_for_product(platform, "region", "map")
+                self.assertEqual(recipe.params["radius"], 750)
+                await self.router.handle(NormalizedEvent(platform, "repeat", "CALLBACK", "region", "chat",
+                    callback_payload=encode_callback("recipe", "run", recipe.recipe_id), callback_id="repeat"), gateway)
+                self.assertEqual(self.built[-1][5], 750)
 
 
 if __name__ == "__main__":

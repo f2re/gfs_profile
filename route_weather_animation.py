@@ -75,6 +75,7 @@ def encode_route_frames(paths, destination, *, cancel_event=None, duration_ms=85
 
 
 def _manifest(data, layers, image_files):
+    from weather_map_timing import route_signal_timings
     provenance = []
     for frame in data.frames:
         metadata = {key: value for key, value in frame.metadata.items() if not hasattr(value, "shape")}
@@ -89,7 +90,7 @@ def _manifest(data, layers, image_files):
             "leads": [f.lead_hour for f in data.frames],
             "valid_times_utc": [f.valid_time_utc.isoformat() for f in data.frames],
             "frames": {layer: [Path(p).name for p in paths] for layer, paths in image_files.items()},
-            "provenance": provenance,
+            "provenance": provenance, "signal_timing_in_corridor": route_signal_timings(data),
             "movement": "successive model fields on a fixed grid; no advection or object tracking",
             "icing_level_hpa": data.request["level"], "wind_threshold_ms": data.request["wind"]}
 
@@ -98,7 +99,7 @@ def write_route_weather_outputs(data, output_dir=None, progress_callback=None, c
     from route_weather_export import export_route_weather_csv
     frames = _validate(data)
     layers = LAYERS if data.request["layer"] == "all" else (data.request["layer"],)
-    if any(layer not in LAYERS for layer in layers):
+    if any(layer not in LAYER_NAMES for layer in layers):
         raise GfsProfileError("Неизвестный слой карты маршрута")
     check_cancel(cancel_event)
     parent = Path(output_dir) if output_dir is not None else CACHE_DIR/"route_maps"

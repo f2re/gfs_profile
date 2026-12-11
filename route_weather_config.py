@@ -14,7 +14,7 @@ from icing_config import ICING_LEVELS_HPA
 
 LAYERS = {"clouds": "Облачность", "precip": "Осадки", "icing": "Обледенение",
           "thunder": "Условия грозы", "wind": "Сильный ветер"}
-DEFAULT_ROUTE_MAP_PARAMS = {"layer": "clouds", "from": 24, "to": 48, "step": 3,
+DEFAULT_ROUTE_MAP_PARAMS = {"layer": "hazards", "from": 24, "to": 48, "step": 3,
     "corridor": 50, "context": 500, "level": 850, "wind": 15.0, "wind_field": "wind", "mode": "animation"}
 # Index zero preserves the meaning of earlier callback flags with no context bits.
 ROUTE_MAP_CONTEXT_KM = (500, 250, 750, 1000)
@@ -42,7 +42,7 @@ def normalize_route_map_params(value: dict[str, Any] | None = None) -> dict[str,
         params.update(value)
     for key in ("layer", "mode", "wind_field"):
         params[key] = str(params[key]).lower()
-    if params["layer"] not in (*LAYERS, "all"):
+    if params["layer"] not in (*LAYERS, "all", "hazards"):
         raise GfsProfileError("Выберите слой облачности, осадков, обледенения, гроз или ветра")
     if params["mode"] not in ("single", "animation"):
         raise GfsProfileError("Выберите одну карту или анимацию")

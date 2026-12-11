@@ -10,8 +10,10 @@ from gfs_core import GfsRun
 from forecast_presentation import forecast_run_label, forecast_valid_range_label
 from .contracts import CommonProductResult, ProductAttachment, ProgressEvent
 
+# Append new modes: the first six indices are persisted in existing callbacks.
 LAYERS = {"clouds": "☁️ Облачность", "precip": "🌧 Осадки", "icing": "❄️ Обледенение",
-          "thunder": "⛈ Условия грозы", "wind": "💨 Сильный ветер", "all": "🗂 Все пять слоёв"}
+          "thunder": "⛈ Условия грозы", "wind": "💨 Сильный ветер", "all": "🗂 Все пять слоёв",
+          "hazards": "🌦 Осадки и АЯ"}
 
 
 def normalize_route_map_params(params=None):
@@ -126,18 +128,21 @@ def build_route_map_product_result(origin, destination, params=None, run=None, *
                    f"{count_label} · маршрут {data.distance_km:.0f} км\n"
                    f"Охват карты — {p['context']} км вокруг маршрута\n"
                    f"Коридор оценки — по {p['corridor']} км с каждой стороны\n")
-        if p["layer"] in {"icing", "all"}:
+        if p["layer"] in {"icing", "all", "hazards"}:
             summary += f"Обледенение на уровне {p['level']} гПа\n"
-        if p["layer"] in {"wind", "all"}:
+        if p["layer"] in {"wind", "all", "hazards"}:
             field = "Порывы у земли" if p["wind_field"] == "gust" else "Ветер на 10 м"
             summary += f"{field} от {p['wind']:g} м/с\n"
-        summary += "Время кадра относится ко всей карте. Слои и шкалы подписаны.\nGFS 0,25° • модель, не наблюдение"
+        from weather_map_timing import route_signal_timings, timing_summary
+        timing = route_signal_timings(data)
+        summary += timing_summary(timing, "Первый сигнал в коридоре по срокам прогноза:")
+        summary += "\nСравниваются кадры; время уточняется в пределах шага прогноза.\nGFS 0,25° • модель, не наблюдение"
         attachments = [ProductAttachment(kind, Path(path), Path(path).name,
                        f"{title} · {origin.label} → {destination.label}", mime) for kind, path, mime in outputs]
         return CommonProductResult("route_map", summary, attachments,
             {"model": "GFS 0.25", "source": "NOMADS GRIB Filter", "run_date": data.run.date,
              "run_cycle": data.run.cycle, "request": dict(data.request), "frame_count": len(frames),
-             "bbox": list(data.bbox), "distance_km": float(data.distance_km)},
+             "bbox": list(data.bbox), "distance_km": float(data.distance_km), "signal_timing": timing},
             route_map_repeat_command(origin, destination, p, data.run))
     except BaseException:
         _cleanup_paths(path for _, path, _ in outputs)

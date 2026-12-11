@@ -9,6 +9,7 @@ import numpy as np
 import composite_map as base
 from geocode import GeoPoint
 from gfs_core import GfsProfileError, GfsRun, ProgressCallback
+from composite_map_io import validate_composite_map_frames
 from gfs_subset import GribFieldSelector, open_grib_datasets, select_grib_field
 from weather_diagnostics import DASH, instant_weather_code, precipitation_code, thunder_score, visibility_km
 
@@ -376,6 +377,8 @@ def build_composite_map(
         "cloud": cloud,
         "convective_cloud": conv_cloud,
         "convective_score": convective_score,
+        "convective_precip": conv_precip,
+        "convective_rate_mmh": conv_rate,
         "convective_precip_interval_hours": float(conv_interval),
         "storm": confirmed_storm,
         "cape": cape,
@@ -420,4 +423,5 @@ def build_composite_map_frames(
                 progress_callback=progress_callback,
             )
         )
+    validate_composite_map_frames(frames)
     return frames

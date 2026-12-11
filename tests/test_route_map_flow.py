@@ -108,7 +108,7 @@ class RouteMapFlowTests(unittest.IsolatedAsyncioTestCase):
                 route_map_from_payload(payload, foreign)
 
     async def test_context_presets_round_trip_without_conflicting_with_existing_flags(self):
-        cases = product((250, 500, 750, 1000), ("clouds", "precip", "icing", "thunder", "wind", "all"),
+        cases = product((250, 500, 750, 1000), ("clouds", "precip", "icing", "thunder", "wind", "all", "hazards"),
                         ("single", "animation"), ("wind", "gust"), ("r", "t17"))
         for context, layer, mode, wind_field, action in cases:
             with self.subTest(context=context, layer=layer, mode=mode, wind_field=wind_field, action=action):
@@ -134,7 +134,7 @@ class RouteMapFlowTests(unittest.IsolatedAsyncioTestCase):
     async def test_unknown_context_and_layer_flag_values_are_rejected(self):
         cb = decode_callback(self.payload("r"))
         raw = bytearray(base64.urlsafe_b64decode(cb.value + "=" * (-len(cb.value) % 4)))
-        for flags in (128, 160, 192, 224, 6, 7, 127, 255):
+        for flags in (128, 160, 192, 224, 7, 127, 255):
             with self.subTest(flags=flags), self.assertRaisesRegex(ValueError, "Повреждены"):
                 raw[-1] = flags
                 malformed = encode_callback("rm", "r", base64.urlsafe_b64encode(raw).decode().rstrip("="))

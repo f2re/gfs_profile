@@ -68,6 +68,92 @@ def tiny_overview(data, path, **kwargs):
 
 
 class RouteWeatherRenderTest(unittest.TestCase):
+    def test_html_does_not_offer_a_signal_layer_missing_from_export(self):
+        with tempfile.TemporaryDirectory() as directory:
+            image = Path(directory)/"tiny.png"
+            Image.new("RGB", (12, 16), "white").save(image)
+            for layers, expected in ((["clouds"], None), (["hazards"], 0), (["clouds", "wind"], 1)):
+                data = fixture("clouds", count=2)
+                page = write_route_weather_html(data, {layer: [image, image] for layer in layers}, Path(directory)/"map.html").read_text()
+                record = json.loads(re.search(r'<script type="application/json" id="data">(.*?)</script>', page, re.S).group(1))
+                row = next(row for row in record["signalTiming"] if row["id"] == "wind")
+                self.assertEqual(row["first_index"], 0)
+                self.assertEqual(row["view_layer_index"], expected)
+
+    def test_combined_ground_is_identified_without_marking_weather_unknown(self):
+        from route_weather_render import composite_quality
+        from route_weather_html import _frame_legend
+        from matplotlib.figure import Figure
+        data = fixture("hazards", count=1)
+        frame = data.frames[0]
+        frame.fields["ground_mask"][:] = True
+        frame.fields["icing_index"][:] = np.nan
+        missing, labels = composite_quality(frame, data.request)
+        self.assertFalse(missing.any())
+        self.assertEqual(labels, [])
+        self.assertIn("pressure-ground", [key["kind"] for key in _frame_legend(data, "hazards", 0)["keys"]])
+        save_original = Figure.savefig
+        def save(fig, *args, **kwargs):
+            ax = next(ax for ax in fig.axes if ax.get_gid() == "route_weather_map")
+            self.assertTrue(any(item.get_gid() == "route_weather_composite_ground" for item in ax.collections))
+            self.assertTrue(any("850 гПа под землёй" in item.get_text() for item in fig.texts))
+            return save_original(fig, *args, **kwargs)
+        with tempfile.TemporaryDirectory() as directory, patch.object(Figure, "savefig", save):
+            render_route_weather_frame(data, frame, "hazards", Path(directory)/"ground.png", pixel_size=390)
+
+    def test_combined_map_keeps_overlapping_signals_and_approaches(self):
+        from matplotlib.figure import Figure
+        data = fixture("hazards", count=1)
+        frame = data.frames[0]
+        frame.fields["icing_index"][2, 0] = 15
+        frame.fields["thunder_signal"][2, 0] = 1
+        frame.fields["gust_ms"][2, 0] = 15
+        frame.fields["precip_rate_mmh"][2, 0] = 2
+        frame.fields["precip_rate_mmh"][0, 0] = np.nan
+        self.assertFalse(frame.corridor_mask[2, 0])
+        original_save = Figure.savefig
+        def save(fig, *args, **kwargs):
+            fig.canvas.draw()
+            ax = next(ax for ax in fig.axes if ax.get_gid() == "route_weather_map")
+            for layer in ("icing", "thunder", "wind"):
+                overlay = next(item for item in ax.collections if item.get_gid() == "route_weather_composite_"+layer)
+                spec = layer_spec(data.request, layer)
+                values = frame.fields[spec["field"]]
+                positive = values >= 15 if layer == "wind" else values > 0
+                self.assertEqual(len(overlay.get_paths()), int(positive.sum()))
+            rain = next(item for item in ax.collections if item.get_gid() == "route_weather_composite_precip")
+            self.assertEqual(float(rain.get_array()[2, 0]), 2)
+            self.assertTrue(any(item.get_gid() == "route_weather_composite_missing" for item in ax.collections))
+            text = " ".join(t.get_text() for t in fig.texts)
+            for expected in ("ОСАДКИ И АЯ", "Обледенение", "Условия грозы", "Порывы ≥15", "неполные данные"):
+                self.assertIn(expected, text)
+            return original_save(fig, *args, **kwargs)
+        with tempfile.TemporaryDirectory() as directory, patch.object(Figure, "savefig", save):
+            render_route_weather_frame(data, frame, "hazards", Path(directory)/"hazards.png", pixel_size=390)
+
+    def test_combined_animation_exports_html_timing_and_fixed_frames(self):
+        data = fixture("hazards", count=2)
+        def small_render(*args, **kwargs):
+            kwargs["pixel_size"] = 390
+            return render_route_weather_frame(*args, **kwargs)
+        with tempfile.TemporaryDirectory() as directory, \
+                patch("route_weather_animation.render_route_weather_frame", small_render), \
+                patch("route_weather_animation.shutil.which", return_value=None):
+            outputs = write_route_weather_outputs(data, directory)
+            animation = next(path for kind, path, _ in outputs if kind == "animation")
+            with Image.open(animation) as image:
+                self.assertEqual(image.n_frames, 2)
+                shape = image.size
+                image.seek(1)
+                self.assertEqual(image.size, shape)
+            page = next(path for _, path, mime in outputs if mime == "text/html").read_text()
+            record = json.loads(re.search(r'<script type="application/json" id="data">(.*?)</script>', page, re.S).group(1))
+            self.assertEqual(record["layers"][0]["id"], "hazards")
+            self.assertEqual(len(record["signalTiming"]), 4)
+            self.assertEqual(record["signalTiming"][1]["status"], "present_at_start")
+            keys = record["layers"][0]["frameLegend"][0]["keys"]
+            self.assertIn("thunder-zone", [key["kind"] for key in keys])
+
     def test_one_grid_cycle_and_exact_forecast_times_required(self):
         data = fixture()
         self.assertEqual(len(_validate(data)), 2)

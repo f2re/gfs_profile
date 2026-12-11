@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from composite_map_config import MAP_RADIUS_KM, MAP_RADIUS_CHOICES
+
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from forecast_menu import menu_run
 from forecast_time import forecast_lead_label, forecast_range_lines
@@ -59,7 +61,7 @@ def start_cloudgram_wizard_state() -> dict[str, object]:
 
 
 def start_map_wizard_state(default_lead: int = 24) -> dict[str, object]:
-    return {"product": "map", "step": "await_point", "mode": "single", "lead": int(default_lead), "from": 0, "to": 24, "time_step": 6, "basemap": "places", "radius": 100}
+    return {"product": "map", "step": "await_point", "mode": "single", "lead": int(default_lead), "from": 0, "to": 24, "time_step": 6, "basemap": "places", "radius": MAP_RADIUS_KM}
 
 
 def product_title(product: str) -> str:
@@ -162,8 +164,8 @@ def copy_command(state: dict[str, object]) -> str | None:
             f"step={int(state.get('time_step', 3))} mode={str(state.get('mode', 'pro'))}"
         )
     if product == "map":
-        radius = int(state.get("radius", 100))
-        radius_part = "" if radius == 100 else f" radius={radius}"
+        radius = float(state.get("radius", MAP_RADIUS_KM))
+        radius_part = "" if radius == MAP_RADIUS_KM else f" radius={radius:g}"
         basemap = str(state.get("basemap", "places"))
         basemap_part = "" if basemap == "places" else f" basemap={basemap}"
         mode = str(state.get("mode", "single"))
@@ -234,7 +236,7 @@ def _params_text(state: dict[str, object]) -> str:
         return (
             f"{product_title(product)}\nШаг 2/3 — параметры\n\n{_point_line(state)}\n\n"
             f"Режим: {mode_label}\n{time_line}\nПодложка: {basemap_label}\n"
-            f"Радиус: {int(state.get('radius', 100))} км"
+            f"Радиус: {int(state.get('radius', MAP_RADIUS_KM))} км"
             f"{_command_block(state)}\n\n"
             "Композит GFS: осадки, облачность, грозовой риск, явления, видимость и ветер AT500."
         )
@@ -284,6 +286,9 @@ def params_keyboard(state: dict[str, object]) -> InlineKeyboardMarkup:
             current_step = int(state.get("time_step", 6))
             rows.append([InlineKeyboardButton(("✓ " if current_step == value else "") + f"шаг {value}ч", callback_data=f"wiz:map:step:{value}") for value in _map_step_options(state)])
         current_basemap = str(state.get("basemap", "places"))
+        current_radius = float(state.get("radius", MAP_RADIUS_KM))
+        rows.append([InlineKeyboardButton(("✓ " if current_radius == radius else "") + f"{radius} км",
+                     callback_data=f"wiz:map:radius:{radius}") for radius in MAP_RADIUS_CHOICES])
         rows.append([InlineKeyboardButton(("✓ " if current_basemap == key else "") + label, callback_data=f"wiz:map:basemap:{key}") for key, label in MAP_BASEMAPS])
         rows.append([InlineKeyboardButton("❄️ Обледенение", callback_data="home:icing")])
 
