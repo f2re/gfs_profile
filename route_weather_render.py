@@ -120,7 +120,12 @@ def _validate(data):
 
 
 def layer_arrays(frame, request, layer):
-    """Separate unavailable data, below-ground pressure levels and contradictions."""
+    """Show the regional field; return the assessment corridor separately.
+
+    A corridor defines summary statistics, never the visible weather domain.
+    Unknown data and pressure levels below terrain retain their meaning on both
+    sides of its outline.
+    """
     shape = np.asarray(frame.lat).shape
     raw = _field(frame, layer_spec(request, layer)["field"])
     values = np.full(shape, np.nan) if raw is None else np.asarray(raw, dtype=float)
@@ -136,12 +141,12 @@ def layer_arrays(frame, request, layer):
     corridor = np.ones(shape, dtype=bool) if raw_corridor is None else np.asarray(raw_corridor, dtype=bool)
     if corridor.shape != shape:
         raise GfsProfileError("Коридор и координаты карты имеют разные размеры")
-    ground = _mask(frame, "ground_mask", shape) & corridor if layer == "icing" else np.zeros(shape, bool)
-    conflict = _mask(frame, "icing_conflict", shape) & corridor & ~ground if layer == "icing" else np.zeros(shape, bool)
+    ground = _mask(frame, "ground_mask", shape) if layer == "icing" else np.zeros(shape, bool)
+    conflict = _mask(frame, "icing_conflict", shape) & ~ground if layer == "icing" else np.zeros(shape, bool)
     partial = _mask(frame, "thunder_partial" if layer == "thunder" else "icing_partial", shape) if layer in {"thunder", "icing"} else np.zeros(shape, bool)
-    partial &= corridor & valid & ~ground & ~conflict
-    unknown = ~valid & ~ground & ~conflict & corridor
-    visible = np.ma.masked_where(~corridor | ground | conflict | ~valid, values)
+    partial &= valid & ~ground & ~conflict
+    unknown = ~valid & ~ground & ~conflict
+    visible = np.ma.masked_where(ground | conflict | ~valid, values)
     return values, visible, corridor, ground, unknown, partial, conflict
 
 
@@ -219,22 +224,71 @@ def _previous_wind(frame, previous, spec, threshold, corridor):
     before = np.asarray(before, dtype=float)
     if before.shape != corridor.shape:
         return None
-    valid = np.isfinite(before) & (before >= 0) & corridor
+    valid = np.isfinite(before) & (before >= 0)
     if not np.any(valid):
         return None
-    # Unknown and outside-corridor nodes must never form a zero-valued zone.
-    # Otherwise a contour would draw a false meteorological edge around them.
+    # Unknown nodes must never form a zero-valued zone. The previous field is
+    # visible across the same regional extent as the current field.
     return np.ma.masked_where(~valid, (before >= threshold).astype(float))
 
 
-def render_route_weather_frame(data, frame, layer, path, *, previous=None, index=0, pixel_size=1120):
-    """Render a single exact forecast frame with a constant scale and extent."""
+def _map_layout(bbox, project, *, header=1.02, footer=1.42):
+    """Allocate the map from its projected proportions, rather than a small slot."""
+    outline = _boundary(bbox, project)
+    width = 5.64
+    ratio = float(np.ptp(outline[:, 1]) / np.ptp(outline[:, 0]))
+    map_height = float(np.clip(width * ratio, 2.2, 9.5))
+    height = header + map_height + footer
+    return outline, height, [.03, footer/height, .94, map_height/height]
+
+
+def _draw_route(ax, data, project):
+    from matplotlib import patheffects
+    rx, ry = project(np.asarray(data.route_lon), np.asarray(data.route_lat))
+    line, = ax.plot(rx, ry, color=ROUTE, lw=2.1, zorder=12,
+                   path_effects=[patheffects.Stroke(linewidth=4.8, foreground="white"), patheffects.Normal()])
+    line.set_gid("route_weather_route")
+    for ex, ey, name in ((rx[0], ry[0], "А"), (rx[-1], ry[-1], "Б")):
+        marker, = ax.plot(ex, ey, "o", ms=16.5, color=ROUTE, markeredgecolor="white", markeredgewidth=1.3, zorder=15)
+        marker.set_gid("icing_selected_point_marker")
+        ax.text(ex, ey, name, ha="center", va="center", weight="bold", fontsize=11, color="white", zorder=16)
+
+
+def _geographic_reference(ax, bbox, project):
+    """Local geographic north and a spherical distance scale, not motion vectors."""
+    from matplotlib import patheffects
+    west, east, south, north = bbox
+    lat = south + .09*(north-south)
+    lon = west + .08*(east-west)
+    phi = np.deg2rad(lat)
+    max_delta = np.deg2rad(.22*(east-west))
+    available = 6371 * np.arccos(np.clip(np.sin(phi)**2 + np.cos(phi)**2*np.cos(max_delta), -1, 1))
+    power = 10**math.floor(math.log10(max(available, .001)))
+    distance = max(value for value in (power/2, power, 2*power, 5*power) if value <= available)
+    delta = np.rad2deg(np.arccos(np.clip((np.cos(distance/6371)-np.sin(phi)**2)/np.cos(phi)**2, -1, 1)))
+    xx, yy = project(np.array([lon, lon+delta]), np.array([lat, lat]))
+    line, = ax.plot(xx, yy, color=INK, lw=1.8, zorder=14,
+                   path_effects=[patheffects.Stroke(linewidth=4.8, foreground="white"), patheffects.Normal()])
+    line.set_gid("route_weather_distance_scale")
+    ax.annotate(f"{distance:g} км", (float(np.mean(xx)), float(np.mean(yy))), xytext=(0, 5),
+                textcoords="offset points", ha="center", fontsize=9, color=INK, zorder=14,
+                bbox=dict(fc="white", ec="none", alpha=.9, pad=1.5))
+    lon_n, lat_n = east-.09*(east-west), north-.13*(north-south)
+    nx, ny = project(lon_n, lat_n)
+    tx, ty = project(lon_n, lat_n+.055*(north-south))
+    ax.annotate("", (tx, ty), xytext=(nx, ny), arrowprops=dict(arrowstyle="-|>", color=INK, lw=1.2), zorder=14)
+    ax.annotate("Север", (nx, ny), xytext=(0, -7), textcoords="offset points", ha="center", va="top",
+                fontsize=9, color=INK, zorder=14, bbox=dict(fc="white", ec="none", alpha=.9, pad=1.5))
+
+
+def render_route_weather_frame(data, frame, layer, path, *, previous=None, index=0, pixel_size=1120, map_path=None):
+    """Render all loaded weather cells; reserve the corridor for route assessment."""
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.colors import BoundaryNorm, ListedColormap
     from matplotlib.figure import Figure
+    from matplotlib.lines import Line2D
     from matplotlib.path import Path as MplPath
     from matplotlib.patches import PathPatch, Rectangle
-    from matplotlib import patheffects
 
     spec = layer_spec(data.request, layer)
     shape = np.asarray(frame.lat).shape
@@ -243,147 +297,131 @@ def render_route_weather_frame(data, frame, layer, path, *, previous=None, index
     out = Path(path)
     out.parent.mkdir(parents=True, exist_ok=True)
     project = _projector(data.bbox)
+    outline, height, rect = _map_layout(data.bbox, project)
     x, y = project(np.asarray(frame.lon), np.asarray(frame.lat))
-    # Project cell corners, preserving the native GFS resolution.
-    lon_edges = _axis_edges(np.asarray(frame.lon)[0])
-    lat_edges = _axis_edges(np.asarray(frame.lat)[:, 0])
-    xx, yy = project(*np.meshgrid(lon_edges, lat_edges))
+    xx, yy = project(*np.meshgrid(_axis_edges(np.asarray(frame.lon)[0]), _axis_edges(np.asarray(frame.lat)[:, 0])))
     with _RENDER_LOCK:
-        fig = Figure(figsize=(6, 7.65), dpi=pixel_size/6, facecolor=PAPER)
+        fig = Figure(figsize=(6, height), dpi=pixel_size/6, facecolor=PAPER)
         FigureCanvasAgg(fig)
         try:
-            def label(ypos, text, size=11, *, color=INK, weight="normal", x=.045, align="left"):
-                artist = fig.text(x, ypos, text, ha=align, va="center", fontsize=size,
+            # Positions are physical inches, so a larger map does not inflate
+            # the header, key, or typography.
+            def label(inches, text, size=10.4, *, color=INK, weight="normal", x=.03, align="left"):
+                artist = fig.text(x, inches/height, text, ha=align, va="center", fontsize=size,
                                   color=color, weight=weight, fontfamily="DejaVu Sans")
                 if align == "left":
-                    _fit_text(fig, artist, width=.955-x)
+                    _fit_text(fig, artist, width=.97-x)
                 return artist
-            kicker = ("ТЕСТОВЫЕ ДАННЫЕ · " if is_synthetic(data) else "КАРТА МАРШРУТА · ") + LAYER_NAMES[layer].upper()
-            label(.975, kicker, 10.8, color=MUTED, weight="bold")
+            def key(xpos, ypos, color, text, hatch=None):
+                fig.add_artist(Rectangle((xpos, (ypos-.045)/height), .024, .09/height,
+                                         transform=fig.transFigure, facecolor=color, hatch=hatch,
+                                         edgecolor=MUTED, lw=.35))
+                label(ypos, text, 9.8, x=xpos+.033)
+            kicker = ("ТЕСТОВЫЕ ДАННЫЕ · " if is_synthetic(data) else "ОБЗОР РАЙОНА · ") + LAYER_NAMES[layer].upper()
+            label(height-.13, kicker, 10.3, color=MUTED, weight="bold")
             title = _route_title(data)
-            label(.938, title, 20.5, weight="bold")
-            label(.901, f"{frame.valid_time_utc:%d.%m.%Y %H:%M} UTC · +{frame.lead_hour} ч", 14.1, weight="bold")
-            label(.870, f"Расчёт GFS {data.run.run_datetime_utc:%d.%m %H:%M} UTC · кадр {index+1}/{len(data.frames)}", 10.7, color=MUTED)
-            label(.843, spec["context"], 10.7)
-            ax = fig.add_axes([.045, .285, .91, .535])
-            outline = _boundary(data.bbox, project)
+            label(height-.38, title, 18.8, weight="bold")
+            label(height-.66, f"{frame.valid_time_utc:%d.%m.%Y %H:%M} UTC · +{frame.lead_hour} ч · кадр {index+1}/{len(data.frames)}", 12.3, weight="bold")
+            label(height-.88, f"GFS 0,25° · модель · расчёт {data.run.run_datetime_utc:%d.%m %H:%M} UTC · NOMADS", 9.8, color=MUTED)
+            ax = fig.add_axes(rect, gid="route_weather_map")
             clip = PathPatch(MplPath(outline), fc="#FFFFFF", ec="#B9C9D3", lw=.8)
             ax.add_patch(clip)
-            installed = draw_basemap(ax, data.bbox, project, clip)
+            draw_basemap(ax, data.bbox, project, clip)
             cmap = ListedColormap(spec["colors"])
-            norm = BoundaryNorm(spec["bounds"], cmap.N)
-            mesh = ax.pcolormesh(xx, yy, visible, cmap=cmap, norm=norm, shading="flat", zorder=2)
+            mesh = ax.pcolormesh(xx, yy, visible, cmap=cmap, norm=BoundaryNorm(spec["bounds"], cmap.N), shading="flat", zorder=2)
+            mesh.set_gid("route_weather_field")
             mesh.set_clip_path(clip)
-            outside = np.ma.masked_where(corridor, np.ones(shape))
-            overlay = ax.pcolormesh(xx, yy, outside, cmap=ListedColormap(["#ECF0F3"]), shading="flat", alpha=.85, zorder=3)
-            overlay.set_clip_path(clip)
-            for mask, color in ((ground, GROUND), (unknown, UNKNOWN), (conflict, CONFLICT)):
+            for mask, color, name in ((ground, GROUND, "ground"), (unknown, UNKNOWN, "unknown"), (conflict, CONFLICT, "conflict")):
                 if np.any(mask):
                     overlay = ax.pcolormesh(xx, yy, np.ma.masked_where(~mask, np.ones(shape)),
                                            cmap=ListedColormap([color]), shading="flat", zorder=3.2)
+                    overlay.set_gid("route_weather_"+name)
                     overlay.set_clip_path(clip)
-            if np.any(unknown):
-                hatch = ax.contourf(x, y, unknown.astype(float), levels=[.5, 1.5], colors="none", hatches=["///"], zorder=3.5)
-                hatch.set_edgecolor("#8196A4")
-                hatch.set_linewidth(0)
-                hatch.set_clip_path(clip)
-            if np.any(partial):
-                hatch = ax.contourf(x, y, partial.astype(float), levels=[.5, 1.5], colors="none", hatches=["."], zorder=3.5)
-                hatch.set_edgecolor("#8DA0AC")
-                hatch.set_linewidth(0)
-                hatch.set_clip_path(clip)
-            if np.any(conflict):
-                hatch = ax.contourf(x, y, conflict.astype(float), levels=[.5, 1.5], colors="none", hatches=["xx"], zorder=3.5)
-                hatch.set_edgecolor("#9B7449")
-                hatch.set_linewidth(0)
-                hatch.set_clip_path(clip)
+            for mask, hatching, color in ((unknown, "///", "#8196A4"), (partial, ".", "#8DA0AC"), (conflict, "xx", "#9B7449")):
+                if np.any(mask):
+                    hatch = ax.contourf(x, y, mask.astype(float), levels=[.5, 1.5], colors="none", hatches=[hatching], zorder=3.5)
+                    hatch.set_edgecolor(color)
+                    hatch.set_linewidth(0)
+                    hatch.set_clip_path(clip)
             _grid(ax, data.bbox, project, clip)
             _contour_mask(ax, x, y, corridor, color="#718796", style="--", width=.9)
             previous_contour = False
             if previous_zone is not None:
                 previous_contour = _contour_mask(ax, x, y, previous_zone, color=PREVIOUS, style="--", width=1.5)
-            rx, ry = project(np.asarray(data.route_lon), np.asarray(data.route_lat))
-            ax.plot(rx, ry, color=ROUTE, lw=2.1, zorder=12,
-                    path_effects=[patheffects.Stroke(linewidth=4.8, foreground="white"), patheffects.Normal()])
-            endpoints = ((rx[0], ry[0], "А"), (rx[-1], ry[-1], "Б"))
+            _draw_route(ax, data, project)
             ax.set_xlim(outline[:, 0].min(), outline[:, 0].max())
             ax.set_ylim(outline[:, 1].min(), outline[:, 1].max())
             ax.set_aspect("equal", adjustable="box")
             ax.set_axis_off()
-            # Endpoint names are above the map. Compact letters preserve the field.
-            for ex, ey, name in endpoints:
-                marker, = ax.plot(ex, ey, "o", ms=16.5, color=ROUTE, markeredgecolor="white", markeredgewidth=1.3, zorder=15)
-                marker.set_gid("icing_selected_point_marker")
-                ax.text(ex, ey, name, ha="center", va="center", weight="bold", fontsize=11,
-                        color="white", zorder=16)
+            _geographic_reference(ax, data.bbox, project)
             draw_cities(ax, data.bbox, project, clip)
-            label(.263, spec["note"], 10.5, weight="bold")
-            width = .91 / len(spec["colors"])
+            label(1.29, spec["context"], 10.3, weight="bold")
+            width = .94 / len(spec["colors"])
             for j, color in enumerate(spec["colors"]):
-                fig.add_artist(Rectangle((.045+j*width, .232), width, .017,
+                fig.add_artist(Rectangle((.03+j*width, 1.10/height), width, .09/height,
                                          transform=fig.transFigure, facecolor=color, edgecolor="white", lw=.5))
             if layer == "thunder":
                 for j, text in enumerate(spec["labels"]):
-                    label(.216, text, 10.7, x=.045+(j+.5)*width, align="center")
+                    label(.99, text, 10.1, x=.03+(j+.5)*width, align="center")
             else:
                 for j, text in enumerate(spec["labels"]):
-                    pos = .045 + j * width
-                    final_edge = j == len(spec["colors"])
-                    label(.216, text, 10.5, x=pos, align="left" if j == 0 else "right" if final_edge else "center")
-            label(.182, f"А → Б · {data.distance_km:.0f} км · коридор ±{data.request['corridor']:g} км", 11.2, weight="bold")
-            fig.add_artist(Rectangle((.045, .147), .03, .016, facecolor=UNKNOWN, hatch="///", edgecolor=MUTED, lw=.3, transform=fig.transFigure))
-            label(.155, "нет данных", 10.2, x=.085)
+                    label(.99, text, 10.1, x=.03+j*width,
+                          align="left" if j == 0 else "right" if j == len(spec["colors"]) else "center")
+            context = data.request.get("context", 500)
+            label(.78, f"Обзор {context:g} км · серый пунктир — коридор ±{data.request['corridor']:g} км", 9.8, weight="bold")
+            key(.03, .57, UNKNOWN, "нет данных", "///")
             if layer == "icing":
-                fig.add_artist(Rectangle((.39, .147), .03, .016, facecolor=GROUND, edgecolor="#A27C50", lw=.3, transform=fig.transFigure))
-                label(.155, "уровень под землёй", 10.2, x=.43)
+                key(.35, .57, GROUND, "уровень под землёй")
+            elif layer == "wind" and previous_contour:
+                fig.add_artist(Line2D([.35, .41], [.57/height, .57/height], transform=fig.transFigure, color=PREVIOUS, lw=1.5, ls="--"))
+                label(.57, f"зона на {previous.valid_time_utc:%d.%m %H:%M} UTC", 9.8, x=.43)
+            elif np.any(partial):
+                label(.57, "точки — неполная оценка", 9.8, x=.35)
             else:
-                label(.155, "Светло-серое — вне коридора", 10.0, x=.39)
-            if layer == "wind" and previous_contour:
-                from matplotlib.lines import Line2D
-                fig.add_artist(Line2D([.045, .105], [.123, .123], transform=fig.transFigure,
-                                      color=PREVIOUS, lw=1.5, ls="--"))
-                label(.123, f"Зона в предыдущий срок · {previous.valid_time_utc:%d.%m %H:%M} UTC", 10.3, x=.12)
-            elif layer == "wind" and previous_zone is not None:
+                label(.57, "Погода видна по всей карте", 9.8, x=.35)
+            if layer == "icing":
+                if np.any(conflict):
+                    key(.03, .37, CONFLICT, "Кресты — холодная вода при 0% облачности", "xx")
+                elif np.any(partial):
+                    label(.37, "Точечная штриховка — неполная оценка", 9.8)
+                else:
+                    label(.37, spec["note"], 9.8)
+                agl = _field(frame, "icing_agl_m")
+                finite = np.array([]) if agl is None else np.asarray(agl)[corridor & ~ground & np.isfinite(agl)]
+                text = f"В коридоре: высота уровня ≈ {finite.min():.0f}–{finite.max():.0f} м над землёй" if finite.size else "В коридоре: высота уровня над землёй недоступна"
+                label(.17, text, 9.7, color=MUTED)
+            elif layer == "wind" and previous_zone is not None and not previous_contour:
                 if np.all(previous_zone.compressed() >= .5):
                     status = f"все доступные узлы ≥{data.request['wind']:g} м/с"
                 elif np.any(previous_zone.compressed() >= .5):
                     status = "превышения есть, граница не определена"
                 else:
                     status = "без превышения в доступных данных"
-                label(.123, f"На {previous.valid_time_utc:%d.%m %H:%M} UTC — {status}", 10.3)
-            elif layer == "wind" and previous is not None:
-                label(.123, "Предыдущий срок недоступен для сравнения", 10.3)
-            elif np.any(conflict):
-                fig.add_artist(Rectangle((.045, .115), .03, .016, facecolor=CONFLICT, hatch="xx", edgecolor=MUTED, lw=.3, transform=fig.transFigure))
-                label(.123, "Кресты — холодная вода при 0% облачности", 10.3, x=.085)
-            elif np.any(partial):
-                label(.123, "Точечная штриховка — неполная оценка", 10.3)
-            elif layer != "icing":
-                label(.123, "Прогноз на указанный час по всему коридору", 10.3)
-            if layer == "icing":
-                agl = _field(frame, "icing_agl_m")
-                finite = np.array([]) if agl is None else np.asarray(agl)[corridor & ~ground & np.isfinite(agl)]
-                if finite.size:
-                    label(.088, f"Высота уровня над землёй ≈ {finite.min():.0f}–{finite.max():.0f} м", 10.3, color=MUTED)
-                else:
-                    label(.088, "Высота уровня над землёй недоступна", 10.3, color=MUTED)
+                label(.37, f"На {previous.valid_time_utc:%d.%m %H:%M} UTC — {status}", 9.8)
+                label(.17, spec["note"], 9.8, color=MUTED)
             else:
-                label(.088, "Положение зон меняется по срокам GFS", 10.3, color=MUTED)
-            source = "GFS 0,25° · модель · NOMADS"
-            if not installed:
-                source += " · географическая сетка"
-            label(.057, source, 10.1, color=MUTED)
-            # Keep the timeline independent of chart data and never cover the map.
-            n = len(data.frames)
-            for j in range(n):
-                fig.add_artist(Rectangle((.045+j*.91/n, .025), .91/n-.002, .007,
+                label(.37, spec["note"], 10.1, weight="bold")
+                label(.17, "Предыдущий срок недоступен для сравнения" if layer == "wind" and previous is not None and previous_zone is None else "Последовательность сроков показывает изменение погодных зон", 9.7, color=MUTED)
+            for j in range(len(data.frames)):
+                fig.add_artist(Rectangle((.03+j*.94/len(data.frames), .035/height), .94/len(data.frames)-.002, .025/height,
                                          transform=fig.transFigure, facecolor=ROUTE if j == index else "#D6E0E7", edgecolor="none"))
             fig.savefig(out, format="png", dpi=pixel_size/6, facecolor=PAPER,
                         metadata={"Title": title, "Description": layer_description(data.request, layer)})
+            if map_path is not None:
+                # Export the already drawn geographic axes for the HTML player.
+                # The same projected cells, overlays, route and labels are used
+                # in both views; the print card remains the PNG/video source.
+                map_target = Path(map_path)
+                map_target.parent.mkdir(parents=True, exist_ok=True)
+                fig.canvas.draw()
+                map_box = ax.get_window_extent().transformed(fig.dpi_scale_trans.inverted())
+                fig.savefig(map_target, format="png", dpi=pixel_size/6, facecolor=PAPER,
+                            bbox_inches=map_box, pad_inches=.01,
+                            metadata={"Title": title, "Description": layer_description(data.request, layer),
+                                      "View": "geographic_axes"})
             return out
         finally:
             fig.clear()
-
 
 def write_route_weather_outputs(data, output_dir=None, progress_callback=None, cancel_event=None):
     from route_weather_animation import write_route_weather_outputs as write_outputs
@@ -391,99 +429,110 @@ def write_route_weather_outputs(data, output_dir=None, progress_callback=None, c
 
 
 def render_route_weather_overview(data, path, *, pixel_size=1120):
-    """A route and first-frame maxima, without mixing five fields into one map."""
+    """Regional cloud context with five first-frame summaries inside the corridor."""
     from matplotlib.backends.backend_agg import FigureCanvasAgg
-    from matplotlib.colors import ListedColormap
+    from matplotlib.colors import BoundaryNorm, ListedColormap
     from matplotlib.figure import Figure
     from matplotlib.path import Path as MplPath
-    from matplotlib.patches import PathPatch, FancyBboxPatch
-    from matplotlib import patheffects
+    from matplotlib.patches import PathPatch, Rectangle
 
     frame = data.frames[0]
     target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
     project = _projector(data.bbox)
+    rows = []
+    for layer in LAYERS:
+        values, visible, corridor, ground, unknown, partial, conflict = layer_arrays(frame, data.request, layer)
+        available = visible[corridor].compressed()
+        maximum = float(available.max()) if available.size else None
+        if maximum is None:
+            value = "нет оценки"
+        elif layer == "thunder":
+            value = "есть сигнал" if maximum >= 1 else "нет сигнала"
+        elif layer == "icing":
+            value = "индекс <0,1" if 0 < maximum < .1 else f"индекс до {maximum:.1f}".replace(".0", "").replace(".", ",")
+        else:
+            unit = {"clouds": "%", "precip": "мм/ч", "wind": "м/с"}[layer]
+            value = f"<0,1 {unit}" if 0 < maximum < .1 else f"до {maximum:.1f} {unit}".replace(".0 ", " ").replace(".", ",")
+        title = LAYER_NAMES[layer]
+        if layer == "icing":
+            title += f" · {data.request['level']:g} гПа"
+        elif layer == "wind":
+            title = ("Порывы" if data.request.get("wind_field") == "gust" else "Ветер на 10 м") + f" · порог {data.request['wind']:g} м/с"
+        quality = ""
+        if np.any(conflict & corridor):
+            quality = "Есть конфликт облачности и жидкой воды"
+        elif np.any(unknown & corridor):
+            quality = "Есть пропуски данных"
+        elif np.any(partial & corridor):
+            quality = "Неполные данные для диагностики"
+        elif np.any(ground & corridor):
+            quality = "Уровень местами ниже поверхности земли"
+        rows.append((title, value, quality, .44 if quality else .28))
+    footer = 1.0 + sum(row[3] for row in rows)
+    outline, height, rect = _map_layout(data.bbox, project, footer=footer)
     with _RENDER_LOCK:
-        fig = Figure(figsize=(6, 8.2), dpi=pixel_size/6, facecolor=PAPER)
+        fig = Figure(figsize=(6, height), dpi=pixel_size/6, facecolor=PAPER)
         FigureCanvasAgg(fig)
         try:
-            def label(y, value, size=11, *, x=.045, weight="normal", color=INK, align="left", width=.91):
-                artist = fig.text(x, y, value, va="center", ha=align, fontsize=size,
+            def label(y, value, size=10.5, *, x=.03, weight="normal", color=INK, align="left", width=.94):
+                artist = fig.text(x, y/height, value, va="center", ha=align, fontsize=size,
                                   weight=weight, color=color, fontfamily="DejaVu Sans")
                 _fit_text(fig, artist, width=width)
                 return artist
-            label(.973, "ТЕСТОВЫЕ ДАННЫЕ · 5 СЛОЁВ" if is_synthetic(data) else "ПОГОДА ВДОЛЬ МАРШРУТА · 5 СЛОЁВ", 10.8, weight="bold", color=MUTED)
-            label(.939, _route_title(data), 20.5, weight="bold")
-            label(.905, f"Обзор на {frame.valid_time_utc:%d.%m.%Y %H:%M} UTC · +{frame.lead_hour} ч", 13.5, weight="bold")
-            label(.875, f"Расчёт GFS {data.run.run_datetime_utc:%d.%m %H:%M} UTC", 10.7, color=MUTED)
-            last = data.frames[-1]
-            label(.848, f"В файле · {frame.valid_time_utc:%d.%m %H:%M} — {last.valid_time_utc:%d.%m %H:%M} UTC · {len(data.frames)} сроков", 10.7)
-            ax = fig.add_axes([.045, .492, .91, .332])
-            outline = _boundary(data.bbox, project)
-            clip = PathPatch(MplPath(outline), fc="#F3F2EC", ec="#BACAD3", lw=.8)
+            label(height-.13, ("ТЕСТОВЫЕ ДАННЫЕ · " if is_synthetic(data) else "ОБЗОР РАЙОНА · ")+"ОБЛАЧНОСТЬ", 10.3, weight="bold", color=MUTED)
+            label(height-.38, _route_title(data), 18.8, weight="bold")
+            label(height-.66, f"{frame.valid_time_utc:%d.%m.%Y %H:%M} UTC · +{frame.lead_hour} ч", 12.3, weight="bold")
+            label(height-.88, f"GFS 0,25° · модель · расчёт {data.run.run_datetime_utc:%d.%m %H:%M} UTC · NOMADS", 9.8, color=MUTED)
+            ax = fig.add_axes(rect, gid="route_weather_map")
+            clip = PathPatch(MplPath(outline), fc="#FFFFFF", ec="#BACAD3", lw=.8)
             ax.add_patch(clip)
             draw_basemap(ax, data.bbox, project, clip)
-            corridor = np.asarray(frame.corridor_mask, dtype=bool)
+            _, clouds, corridor, _, unknown, _, _ = layer_arrays(frame, data.request, "clouds")
+            spec = layer_spec(data.request, "clouds")
             x, y = project(np.asarray(frame.lon), np.asarray(frame.lat))
             xx, yy = project(*np.meshgrid(_axis_edges(np.asarray(frame.lon)[0]), _axis_edges(np.asarray(frame.lat)[:, 0])))
-            field = ax.pcolormesh(xx, yy, np.ma.masked_where(~corridor, np.ones_like(corridor)),
-                                 shading="flat", cmap=ListedColormap(["#D9E8EF"]), zorder=2)
-            field.set_clip_path(clip)
+            colors = ListedColormap(spec["colors"])
+            mesh = ax.pcolormesh(xx, yy, clouds, cmap=colors, norm=BoundaryNorm(spec["bounds"], colors.N), shading="flat", zorder=2)
+            mesh.set_gid("route_weather_field")
+            mesh.set_clip_path(clip)
+            if np.any(unknown):
+                missing = ax.pcolormesh(xx, yy, np.ma.masked_where(~unknown, np.ones_like(unknown)),
+                                       cmap=ListedColormap([UNKNOWN]), shading="flat", zorder=3.2)
+                missing.set_gid("route_weather_unknown")
+                missing.set_clip_path(clip)
+                hatch = ax.contourf(x, y, unknown.astype(float), levels=[.5, 1.5], colors="none", hatches=["///"], zorder=3.5)
+                hatch.set_edgecolor("#8196A4")
+                hatch.set_linewidth(0)
+                hatch.set_clip_path(clip)
             _grid(ax, data.bbox, project, clip)
             _contour_mask(ax, x, y, corridor, color="#718796", style="--", width=.9)
-            rx, ry = project(data.route_lon, data.route_lat)
-            ax.plot(rx, ry, color=ROUTE, lw=2, zorder=12,
-                    path_effects=[patheffects.Stroke(linewidth=4.8, foreground="white"), patheffects.Normal()])
-            for ex, ey, letter in ((rx[0], ry[0], "А"), (rx[-1], ry[-1], "Б")):
-                marker, = ax.plot(ex, ey, "o", ms=16.5, color=ROUTE, markeredgecolor="white", markeredgewidth=1.3, zorder=15)
-                marker.set_gid("icing_selected_point_marker")
-                ax.text(ex, ey, letter, ha="center", va="center", weight="bold", fontsize=11, color="white", zorder=16)
+            _draw_route(ax, data, project)
             ax.set_xlim(outline[:, 0].min(), outline[:, 0].max())
             ax.set_ylim(outline[:, 1].min(), outline[:, 1].max())
             ax.set_aspect("equal", adjustable="box")
             ax.set_axis_off()
+            _geographic_reference(ax, data.bbox, project)
             draw_cities(ax, data.bbox, project, clip)
-            label(.47, f"А → Б · {data.distance_km:.0f} км · коридор ±{data.request['corridor']:g} км", 11.2, weight="bold")
-            label(.446, "Пунктир — граница коридора. Слои открываются в HTML.", 10.0, color=MUTED)
-            for row, layer in enumerate(LAYERS):
-                ytop = .414-row*.068
-                fig.add_artist(FancyBboxPatch((.045, ytop-.047), .91, .060, boxstyle="round,pad=.003,rounding_size=.008",
-                                             transform=fig.transFigure, facecolor="white", edgecolor="#DAE4EA", lw=.7))
-                values, visible, corridor, ground, unknown, partial, conflict = layer_arrays(frame, data.request, layer)
-                available = visible.compressed()
-                maximum = float(available.max()) if available.size else None
-                if maximum is None:
-                    value = "нет оценки"
-                elif layer == "thunder":
-                    value = "есть сигнал" if maximum >= 1 else "нет сигнала"
-                elif layer == "icing":
-                    value = "индекс <0,1" if 0 < maximum < .1 else f"индекс до {maximum:.1f}".replace(".0", "").replace(".", ",")
-                else:
-                    unit = {"clouds": "%", "precip": "мм/ч", "wind": "м/с"}[layer]
-                    value = f"<0,1 {unit}" if 0 < maximum < .1 else f"до {maximum:.1f} {unit}".replace(".0 ", " ").replace(".", ",")
-                title = LAYER_NAMES[layer] + (f" · {data.request['level']} гПа" if layer == "icing" else "")
-                label(ytop-.002, title, 11.2, x=.07, width=.5, weight="bold")
-                label(ytop-.002, value, 12.6, x=.93, width=.35, weight="bold", align="right")
-                notes = {
-                    "clouds": "Общая облачность, весь столб атмосферы",
-                    "precip": "Мгновенная интенсивность на срок",
-                    "icing": "Диагностический индекс, шкала 0–100",
-                    "thunder": "Модельная диагностика, не вероятность",
-                    "wind": ("Порывы у поверхности" if data.request.get("wind_field") == "gust" else "Ветер на 10 м") + f" · порог {data.request['wind']:g} м/с",
-                }
-                quality = ""
-                if np.any(conflict):
-                    quality = "Есть конфликт облачности и жидкой воды"
-                elif np.any(unknown):
-                    quality = "Есть пропуски данных"
-                elif np.any(partial):
-                    quality = "Неполные данные для диагностики"
-                elif np.any(ground):
-                    quality = "Уровень местами ниже поверхности земли"
-                label(ytop-.026, quality or notes[layer], 10.0, x=.07, width=.86, color=MUTED)
-            label(.055, "Максимумы доступных узлов GFS в коридоре на первый срок.", 10.1, color=MUTED)
-            label(.029, "GFS 0,25° · модель · NOMADS · прогноз по срокам", 10.1, color=MUTED)
+            label(footer-.13, "На карте — общая облачность, % · штриховка — нет данных", 10.1, weight="bold")
+            width = .94/len(spec["colors"])
+            for j, color in enumerate(spec["colors"]):
+                fig.add_artist(Rectangle((.03+j*width, (footer-.31)/height), width, .08/height,
+                                         transform=fig.transFigure, facecolor=color, edgecolor="white", lw=.5))
+            for j, text in enumerate(spec["labels"]):
+                label(footer-.41, text, 9.7, x=.03+j*width,
+                      align="left" if j == 0 else "right" if j == len(spec["colors"]) else "center")
+            label(footer-.62, f"Максимумы в коридоре ±{data.request['corridor']:g} км · обзор {data.request.get('context', 500):g} км", 10.5, weight="bold")
+            y = footer-.88
+            for title, value, quality, row_height in rows:
+                label(y, title, 10.8, weight="bold", width=.57)
+                label(y, value, 11.4, x=.97, width=.36, align="right", weight="bold")
+                if quality:
+                    label(y-.16, quality, 9.6, color=MUTED)
+                y -= row_height
+            label(.12, f"А → Б {data.distance_km:.0f} км · серый пунктир — коридор оценки · {len(data.frames)} сроков в HTML", 9.7, color=MUTED)
             fig.savefig(target, format="png", dpi=pixel_size/6, facecolor=PAPER,
-                        metadata={"Title": _route_title(data), "Description": "Пять слоёв. Максимумы по доступным узлам коридора на первый срок."})
+                        metadata={"Title": _route_title(data), "Description": "На карте общая облачность всего района. Максимумы пяти слоёв по доступным узлам коридора на первый срок."})
             return target
         finally:
             fig.clear()

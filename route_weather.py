@@ -11,10 +11,10 @@ from gfs_core import GfsProfileError, GfsRun, forecast_file_exists, latest_avail
 from icing_io import check_cancel
 from route_profile import great_circle_point, haversine_km
 from route_weather_config import (RouteWeatherData, RouteWeatherFrame, normalize_route_map_params,
-                                  route_map_leads, ROUTE_MAP_MAX_GRID_POINTS)
+                                  route_map_leads, ROUTE_MAP_MAX_GRID_POINTS, DEFAULT_ROUTE_MAP_PARAMS)
 
 
-def route_geometry(origin, destination, corridor_km):
+def route_geometry(origin, destination, corridor_km, context_km=None):
     for point in (origin, destination):
         try:
             valid = (np.isfinite([point.lat, point.lon]).all() and -80 <= point.lat <= 80
@@ -32,18 +32,24 @@ def route_geometry(origin, destination, corridor_km):
     lat, lon = points[:, 0], points[:, 1]
     if np.ptp(lon) > 180:
         raise GfsProfileError("Маршрут пересекает 180° долготы. Для этой версии разделите его на две карты")
-    margin = float(corridor_km) + 35  # Include whole coarse GFS cells at the boundary.
+    # The weather context is independent of the corridor used for route statistics.
+    # Keep complete native cells outside both; never crop surrounding weather to the corridor.
+    if context_km is None:
+        context_km = DEFAULT_ROUTE_MAP_PARAMS["context"]
+    if (not np.isfinite([corridor_km, context_km]).all() or corridor_km <= 0 or context_km <= 0):
+        raise GfsProfileError("Коридор и охват карты должны быть положительными расстояниями")
+    margin = max(float(corridor_km), float(context_km)) + 35
     dlat = margin / 110.574
     if np.max(np.abs(lat))+dlat >= 85:
-        raise GfsProfileError("Коридор проходит слишком близко к полюсу. Разделите маршрут")
+        raise GfsProfileError("Обзор проходит слишком близко к полюсу. Уменьшите охват карты или разделите маршрут")
     dlon = margin / (111.320 * np.cos(np.deg2rad(np.max(np.abs(lat)) + dlat)))
     bbox = (math.floor((lon.min()-dlon)*4)/4, math.ceil((lon.max()+dlon)*4)/4,
             math.floor((lat.min()-dlat)*4)/4, math.ceil((lat.max()+dlat)*4)/4)
     w, e, s, n = bbox
     if not (-180 <= w < e <= 180 and -85 <= s < n <= 85):
-        raise GfsProfileError("Коридор выходит за границы поддерживаемой области. Уменьшите его ширину")
+        raise GfsProfileError("Обзор выходит за границы поддерживаемой области. Уменьшите охват карты")
     if (round((e-w)*4)+1)*(round((n-s)*4)+1) > ROUTE_MAP_MAX_GRID_POINTS:
-        raise GfsProfileError("Область маршрута слишком велика. Сократите маршрут или ширину коридора")
+        raise GfsProfileError("Область карты слишком велика. Уменьшите охват карты или разделите маршрут")
     return distance, lat, lon, bbox
 
 
@@ -101,7 +107,7 @@ def build_route_weather(origin, destination, params=None, run=None, *,
     from route_weather_io import load_route_weather_frame
     request = normalize_route_map_params(params)
     leads = route_map_leads(request)
-    distance, route_lat, route_lon, bbox = route_geometry(origin, destination, request["corridor"])
+    distance, route_lat, route_lon, bbox = route_geometry(origin, destination, request["corridor"], request["context"])
     selected = select_route_run(leads, run, progress_callback=progress_callback,
         cancel_event=cancel_event, run_selector=run_selector, lead_checker=lead_checker)
     frames = []

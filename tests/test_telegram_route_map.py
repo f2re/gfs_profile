@@ -44,15 +44,17 @@ class TelegramRouteMapTests(unittest.IsolatedAsyncioTestCase):
     async def test_direct_command_and_stateless_callback_reach_common_builder(self):
         with patch.object(tg, "_ROUTER", self.router), patch("telegram_bot._clear_pending"):
             with self.assertRaises(ApplicationHandlerStop):
-                await tg.route_map_update(update("/route_map Москва -> Тула layer=icing"), self.context)
+                await tg.route_map_update(update("/route_map Москва -> Тула layer=icing context=750"), self.context)
             await self.router.route_map_wait_idle()
             self.assertEqual(self.built[-1][2]["layer"], "icing")
+            self.assertEqual(self.built[-1][2]["context"], 750)
             event = tg._normalized(update("/route_map"))
-            payload = route_map_payload("r", self.origin, self.destination, {"layer": "wind"}, event=event)
+            payload = route_map_payload("r", self.origin, self.destination, {"layer": "wind", "context": 250}, event=event)
             with self.assertRaises(ApplicationHandlerStop):
                 await tg.route_map_update(update(payload=payload), self.context)
             await self.router.route_map_wait_idle()
         self.assertEqual(self.built[-1][2]["layer"], "wind")
+        self.assertEqual(self.built[-1][2]["context"], 250)
         self.bot.answer_callback_query.assert_awaited_once()
 
     async def test_existing_route_callback_preserves_endpoints(self):

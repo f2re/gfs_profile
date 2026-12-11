@@ -30,7 +30,7 @@ class RouteMapInput:
 def parse_route_map_input(text: str) -> RouteMapInput:
     raw = str(text or "").strip()
     params, run, seen = {}, None, set()
-    allowed = {"from", "to", "step", "corridor", "level", "wind", "wind_field", "mode", "layer", "run"}
+    allowed = {"from", "to", "step", "corridor", "context", "level", "wind", "wind_field", "mode", "layer", "run"}
     for match in list(re.finditer(r"\b([a-z_]+)=([^\s]+)", raw, re.I))[::-1]:
         key, value = match.group(1).lower(), match.group(2)
         if key not in allowed:
@@ -68,7 +68,7 @@ def route_map_repeat_command(origin, destination, params, run=None):
     p = normalize_route_map_params(params)
     timing = f"from={p['from']} to={p['to']} step={p['step']}"
     request = (f"/route_map {origin.lat:.4f} {origin.lon:.4f} -> {destination.lat:.4f} {destination.lon:.4f} "
-               f"{timing} layer={p['layer']} mode={p['mode']} corridor={p['corridor']} "
+               f"{timing} layer={p['layer']} mode={p['mode']} corridor={p['corridor']} context={p['context']} "
                f"level={p['level']} wind={p['wind']:g} wind_field={p['wind_field']}")
     return request + (f" run={run.date}/{run.cycle}" if run else "")
 
@@ -124,7 +124,8 @@ def build_route_map_product_result(origin, destination, params=None, run=None, *
                    f"{forecast_run_label(data.run)}\n"
                    f"{forecast_valid_range_label(frames[0].valid_time_utc, frames[-1].valid_time_utc)}\n"
                    f"{count_label} · маршрут {data.distance_km:.0f} км\n"
-                   f"Коридор по {p['corridor']} км с каждой стороны\n")
+                   f"Охват карты — {p['context']} км вокруг маршрута\n"
+                   f"Коридор оценки — по {p['corridor']} км с каждой стороны\n")
         if p["layer"] in {"icing", "all"}:
             summary += f"Обледенение на уровне {p['level']} гПа\n"
         if p["layer"] in {"wind", "all"}:

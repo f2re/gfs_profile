@@ -25,10 +25,11 @@ class RouteMapServiceTests(unittest.TestCase):
     def test_direct_request_and_repeat_preserve_all_parameters_and_actual_run(self):
         parsed = parse_route_map_input(
             "Москва -> Тула from=120 to=144 step=3 layer=icing level=700 "
-            "corridor=75 wind=17.5 wind_field=gust run=20261210/06")
+            "corridor=75 context=750 wind=17.5 wind_field=gust run=20261210/06")
         self.assertEqual(parsed.origin_query, "Москва")
         self.assertEqual(parsed.destination_query, "Тула")
         self.assertEqual(parsed.run, GfsRun("20261210", "06"))
+        self.assertEqual((parsed.params["context"], parsed.params["corridor"]), (750, 75))
         command = route_map_repeat_command(self.origin, self.destination, parsed.params, parsed.run)
         repeated = parse_route_map_input(command.split(" ", 1)[1])
         self.assertEqual(repeated.params, parsed.params)
@@ -39,6 +40,7 @@ class RouteMapServiceTests(unittest.TestCase):
         parsed = parse_route_map_input("55.75 37.62 → 54.19 37.62 +384 layer=wind")
         self.assertEqual((parsed.params["from"], parsed.params["to"], parsed.params["mode"]),
                          (384, 384, "single"))
+        self.assertEqual(parsed.params["context"], 500)
 
     def test_invalid_parameters_are_rejected_before_geocoding(self):
         inputs = (
@@ -46,6 +48,8 @@ class RouteMapServiceTests(unittest.TestCase):
             "Москва -> Тула from=24 from=48", "Москва -> Тула speed=300",
             "Москва -> Тула run=20261310/06", "Москва -> Тула run=20261210/03",
             "Москва -> Тула wind=nan", "Москва -> Тула from=120 to=124 step=1",
+            "Москва -> Тула context=0", "Москва -> Тула context=350",
+            "Москва -> Тула context=1001", "Москва -> Тула context=500 context=750",
         )
         for value in inputs:
             with self.subTest(value=value), self.assertRaises((ValueError, GfsProfileError)):
@@ -54,7 +58,7 @@ class RouteMapServiceTests(unittest.TestCase):
     def test_common_product_adapts_progress_and_keeps_actual_run_and_outputs(self):
         requested_run = GfsRun("20261210", "06")
         actual_run = GfsRun("20261210", "00")
-        params = normalize_route_map_params({"layer": "all", "from": 24, "to": 27, "wind_field": "gust"})
+        params = normalize_route_map_params({"layer": "all", "from": 24, "to": 27, "wind_field": "gust", "context": 1000})
         seen, progress = [], []
         cancel = Event()
         with tempfile.TemporaryDirectory() as directory:
@@ -84,8 +88,11 @@ class RouteMapServiceTests(unittest.TestCase):
             self.assertIn("11.12.2026 00:00", result.summary)
             self.assertIn("Порывы у земли от 15 м/с", result.summary)
             self.assertIn("шаг до 3 ч", result.summary)
+            self.assertIn("Охват карты — 1000 км вокруг маршрута", result.summary)
+            self.assertIn("Коридор оценки — по 50 км с каждой стороны", result.summary)
             self.assertIn("GFS 0,25° • модель, не наблюдение", result.summary)
             self.assertIn("run=20261210/00", result.repeat_command)
+            self.assertIn("context=1000", result.repeat_command)
             self.assertEqual([a.kind for a in result.attachments], ["image", "animation", "file", "file"])
             cleanup_product_result(result)
             self.assertTrue(all(not path.exists() for path in paths))

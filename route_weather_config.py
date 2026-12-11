@@ -15,10 +15,12 @@ from icing_config import ICING_LEVELS_HPA
 LAYERS = {"clouds": "Облачность", "precip": "Осадки", "icing": "Обледенение",
           "thunder": "Условия грозы", "wind": "Сильный ветер"}
 DEFAULT_ROUTE_MAP_PARAMS = {"layer": "clouds", "from": 24, "to": 48, "step": 3,
-    "corridor": 50, "level": 850, "wind": 15.0, "wind_field": "wind", "mode": "animation"}
+    "corridor": 50, "context": 500, "level": 850, "wind": 15.0, "wind_field": "wind", "mode": "animation"}
+# Index zero preserves the meaning of earlier callback flags with no context bits.
+ROUTE_MAP_CONTEXT_KM = (500, 250, 750, 1000)
 ROUTE_MAP_MAX_FRAMES = 18
 ROUTE_MAP_MAX_GRID_POINTS = 20000
-METHOD_VERSION = "route_weather_v1"
+METHOD_VERSION = "route_weather_v2_regional_context"
 
 
 def _integer(value, low, high, name):
@@ -48,8 +50,11 @@ def normalize_route_map_params(value: dict[str, Any] | None = None) -> dict[str,
         raise GfsProfileError("Для ветра выберите скорость на 10 м или порывы у земли")
     for key, low, high, name in (("from", 0, 384, "Начальный срок"), ("to", 0, 384, "Конечный срок"),
         ("step", 1, 24, "Шаг времени, ч"), ("corridor", 10, 200, "Ширина коридора в каждую сторону, км"),
+        ("context", 250, 1000, "Охват карты вокруг маршрута, км"),
         ("level", 300, 1000, "Уровень обледенения, гПа")):
         params[key] = _integer(params[key], low, high, name)
+    if params["context"] not in ROUTE_MAP_CONTEXT_KM:
+        raise GfsProfileError("Охват карты — 250, 500, 750 или 1000 км вокруг маршрута")
     if params["level"] not in ICING_LEVELS_HPA:
         raise GfsProfileError("Выберите один из изобарических уровней GFS 1000–300 гПа")
     try:

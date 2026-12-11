@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import copy
 import json
 import re
@@ -125,8 +126,8 @@ class RouteWeatherRenderTest(unittest.TestCase):
         mask = _previous_wind(current, before, spec, 15, current.corridor_mask)
         self.assertTrue(mask[0, 1])
         self.assertTrue(mask[2, 1])
-        self.assertFalse(mask[2, 3], "only the chosen corridor counts")
-        self.assertTrue(np.ma.is_masked(mask[2, 0]), "outside the corridor is unknown for zone contours")
+        self.assertFalse(mask[2, 3])
+        self.assertFalse(np.ma.is_masked(mask[2, 0]), "known regional weather remains visible outside the corridor")
         self.assertIsNone(_previous_wind(before, current, spec, 15, current.corridor_mask))
         different = copy.deepcopy(before)
         different.lon += .25
@@ -134,7 +135,7 @@ class RouteWeatherRenderTest(unittest.TestCase):
         before.fields["gust_ms"][:] = np.nan
         self.assertIsNone(_previous_wind(current, before, spec, 15, current.corridor_mask))
 
-    def test_missing_or_outside_nodes_cannot_create_a_false_wind_zone_edge(self):
+    def test_missing_nodes_cannot_create_a_false_wind_zone_edge(self):
         from matplotlib.backends.backend_agg import FigureCanvasAgg
         from matplotlib.figure import Figure
         data = fixture("wind")
@@ -159,6 +160,47 @@ class RouteWeatherRenderTest(unittest.TestCase):
             self.assertFalse(contour.call_args.kwargs["corner_mask"])
         fig.clear()
 
+    def test_previous_wind_zone_boundary_is_visible_outside_corridor(self):
+        from matplotlib.backends.backend_agg import FigureCanvasAgg
+        from matplotlib.figure import Figure
+        data = fixture("wind")
+        before, current = data.frames
+        current.corridor_mask[:] = False
+        current.corridor_mask[:, 3] = True
+        before.fields["gust_ms"][:] = 5
+        before.fields["gust_ms"][:, :2] = 20
+        mask = _previous_wind(current, before, layer_spec(data.request, "wind"), 15, current.corridor_mask)
+        fig = Figure()
+        FigureCanvasAgg(fig)
+        ax = fig.add_subplot()
+        self.assertTrue(_contour_mask(ax, current.lon, current.lat, mask, color="purple", style="--"))
+        for segment in ax.collections[0].allsegs[0]:
+            self.assertTrue(np.all(segment[:, 0] < current.lon[0, 3]))
+        fig.clear()
+
+    def test_weather_and_quality_masks_cover_region_outside_corridor(self):
+        data = fixture()
+        frame = data.frames[0]
+        for layer in LAYERS:
+            with self.subTest(layer=layer):
+                spec = layer_spec(data.request, layer)
+                frame.fields[spec["field"]][2, 0] = 1 if layer == "thunder" else 30
+                _, visible, corridor, *_ = layer_arrays(frame, data.request, layer)
+                self.assertFalse(corridor[2, 0])
+                self.assertFalse(np.ma.is_masked(visible[2, 0]))
+                self.assertGreater(visible[2, 0], 0)
+        frame.fields["icing_index"][0, 0] = np.nan
+        frame.fields["ground_mask"][1, 0] = True
+        frame.metadata["icing_conflict"][2, 0] = True
+        frame.metadata["icing_partial"] = np.zeros_like(frame.lat, dtype=bool)
+        frame.metadata["icing_partial"][3, 0] = True
+        _, _, corridor, ground, unknown, partial, conflict = layer_arrays(frame, data.request, "icing")
+        self.assertTrue(unknown[0, 0])
+        self.assertTrue(ground[1, 0])
+        self.assertTrue(conflict[2, 0])
+        self.assertTrue(partial[3, 0])
+        self.assertFalse(corridor[:, 0].any())
+
     def test_wind_scale_keeps_threshold_boundary_and_selected_field(self):
         data = fixture("wind")
         gust = layer_spec(data.request, "wind")
@@ -175,6 +217,7 @@ class RouteWeatherRenderTest(unittest.TestCase):
         data.destination = GeoPoint(54.2, 37.6, "Очень длинное наименование второго пункта")
         frame = data.frames[0]
         frame.metadata["icing_conflict"][2, 1] = True
+        frame.fields["icing_agl_m"][:, 0] = 9999
         original_save = Figure.savefig
         all_text = []
         def save(fig, *args, **kwargs):
@@ -192,6 +235,56 @@ class RouteWeatherRenderTest(unittest.TestCase):
         self.assertTrue(any("ТЕСТОВЫЕ ДАННЫЕ" in text for text in all_text))
         self.assertTrue(any("холодная вода при 0%" in text for text in all_text))
         self.assertTrue(any("≈ 1450–1450 м" in text for text in all_text))
+        self.assertFalse(any("9999" in text for text in all_text), "regional heights must not enter the corridor height range")
+
+    def test_regional_map_gets_primary_area_and_signal_is_rendered(self):
+        from matplotlib.figure import Figure
+        data = fixture("wind", count=1)
+        frame = data.frames[0]
+        frame.lon, frame.lat = np.meshgrid(np.linspace(27.75, 47.5, 8), np.linspace(60.75, 49.25, 7))
+        frame.corridor_mask = np.zeros_like(frame.lat, dtype=bool)
+        frame.corridor_mask[2:4, 4] = True
+        frame.fields["gust_ms"] = np.full_like(frame.lat, 5.)
+        frame.fields["gust_ms"][2:4, 1] = 25.
+        data.bbox = (27.75, 47.5, 49.25, 60.75)
+        original_save = Figure.savefig
+        def save(fig, *args, **kwargs):
+            fig.canvas.draw()
+            ax = next(ax for ax in fig.axes if ax.get_gid() == "route_weather_map")
+            position = ax.get_position()
+            self.assertGreater(position.width * position.height, .60)
+            mesh = next(item for item in ax.collections if item.get_gid() == "route_weather_field")
+            self.assertEqual(float(mesh.get_array()[2, 1]), 25.)
+            self.assertFalse(np.ma.is_masked(mesh.get_array()[2, 1]))
+            return original_save(fig, *args, **kwargs)
+        with tempfile.TemporaryDirectory() as directory, patch.object(Figure, "savefig", save):
+            path = render_route_weather_frame(data, frame, "wind", Path(directory)/"wide.png", pixel_size=390)
+            with Image.open(path) as image:
+                self.assertEqual(image.width, 390)
+
+    def test_map_only_export_reuses_same_figure_and_axes_extent(self):
+        from matplotlib.figure import Figure
+        data = fixture("wind", count=1)
+        original_save = Figure.savefig
+        saved = []
+        def save(fig, *args, **kwargs):
+            fig.canvas.draw()
+            ax = next(ax for ax in fig.axes if ax.get_gid() == "route_weather_map")
+            saved.append((id(fig), kwargs.get("bbox_inches"), ax.get_window_extent().size.copy()))
+            return original_save(fig, *args, **kwargs)
+        with tempfile.TemporaryDirectory() as directory, patch.object(Figure, "savefig", save):
+            card, map_image = Path(directory)/"card.png", Path(directory)/"map.png"
+            render_route_weather_frame(data, data.frames[0], "wind", card, pixel_size=390, map_path=map_image)
+            with Image.open(card) as full, Image.open(map_image) as geographic:
+                self.assertEqual(full.width, 390)
+                self.assertLess(geographic.height, full.height)
+                self.assertAlmostEqual(geographic.width, saved[0][2][0], delta=2)
+                self.assertAlmostEqual(geographic.height, saved[0][2][1], delta=2)
+                self.assertEqual(geographic.info["View"], "geographic_axes")
+        self.assertEqual(len(saved), 2)
+        self.assertEqual(saved[0][0], saved[1][0], "HTML and print views must export the same figure")
+        self.assertIsNone(saved[0][1])
+        self.assertIsNotNone(saved[1][1])
 
     def test_overview_preserves_small_positive_precipitation(self):
         from matplotlib.figure import Figure
@@ -205,6 +298,33 @@ class RouteWeatherRenderTest(unittest.TestCase):
             render_route_weather_overview(data, Path(directory)/"overview.png", pixel_size=390)
         self.assertIn("<0,1 мм/ч", all_text)
         self.assertTrue(any("11.12.2026 06:00" in text for text in all_text))
+
+    def test_overview_statistics_and_quality_are_only_from_corridor(self):
+        from matplotlib.figure import Figure
+        data = fixture()
+        frame = data.frames[0]
+        for name in ("cloud_pct", "precip_rate_mmh", "icing_index", "thunder_signal", "gust_ms"):
+            frame.fields[name][frame.corridor_mask] = 0
+            frame.fields[name][~frame.corridor_mask] = 1 if name == "thunder_signal" else 99
+        frame.fields["icing_index"][0, 0] = np.nan
+        frame.fields["ground_mask"][1, 0] = True
+        frame.metadata["icing_conflict"][2, 0] = True
+        frame.metadata["thunder_partial"][3, 0] = True
+        all_text = []
+        original_save = Figure.savefig
+        def save(fig, *args, **kwargs):
+            all_text.extend(artist.get_text() for artist in fig.texts)
+            return original_save(fig, *args, **kwargs)
+        with tempfile.TemporaryDirectory() as directory, patch.object(Figure, "savefig", save):
+            render_route_weather_overview(data, Path(directory)/"overview.png", pixel_size=390)
+        self.assertIn("до 0 %", all_text)
+        self.assertIn("до 0 мм/ч", all_text)
+        self.assertIn("до 0 м/с", all_text)
+        self.assertIn("индекс до 0", all_text)
+        self.assertIn("нет сигнала", all_text)
+        for status in ("Есть конфликт облачности и жидкой воды", "Есть пропуски данных",
+                       "Неполные данные для диагностики", "Уровень местами ниже поверхности земли"):
+            self.assertNotIn(status, all_text)
 
     def test_html_is_offline_and_user_title_cannot_inject_script_or_placeholders(self):
         data = fixture("clouds")
@@ -223,9 +343,85 @@ class RouteWeatherRenderTest(unittest.TestCase):
         self.assertEqual(len(record["layers"][0]["images"]), 2)
         self.assertIn("накопление за 6 ч", record["convectiveIntervals"][0])
         self.assertIn("ТЕСТОВЫЕ ДАННЫЕ", html)
+        self.assertNotIn("max-width:670px", html)
+        self.assertIn('id="expand" aria-expanded="false"', html)
+        self.assertIn('event.key==="Escape"', html)
+        self.assertIn(".expanded .viewer-tools", html)
+        self.assertIn(".expanded .stage.native #frame", html)
+        self.assertIn("Обзор 500 км вокруг пути", html)
+        self.assertIn("Серый пунктир", html)
+        self.assertNotIn("Светло-серая область находится вне коридора", html)
+
+    def test_html_prefers_geographic_images_and_keeps_legacy_writer_fallback(self):
+        data = fixture("clouds", count=1)
+        with tempfile.TemporaryDirectory() as directory:
+            card, geographic = Path(directory)/"card.png", Path(directory)/"map.png"
+            tiny_render(data, data.frames[0], "clouds", card)
+            with Image.new("RGB", (60, 50), "blue") as image:
+                image.save(geographic)
+            def record(**kwargs):
+                text = write_route_weather_html(data, {"clouds": [card]}, Path(directory)/"viewer.html", **kwargs).read_text()
+                return json.loads(re.search(r'<script type="application/json" id="data">(.*?)</script>', text, re.S).group(1))
+            preferred = record(map_images_by_layer={"clouds": [geographic]})["layers"][0]
+            legacy = record()["layers"][0]
+            missing = record(map_images_by_layer={"clouds": [Path(directory)/"absent.png"]})["layers"][0]
+            self.assertTrue(preferred["mapOnly"])
+            self.assertEqual(preferred["images"][0].split(",", 1)[1], base64.b64encode(geographic.read_bytes()).decode())
+            self.assertFalse(legacy["mapOnly"])
+            self.assertEqual(legacy["images"], missing["images"])
+            self.assertNotEqual(preferred["images"], legacy["images"])
+
+    def test_html_legends_match_all_layer_scales_masks_and_corridor_height(self):
+        data = fixture()
+        frame = data.frames[0]
+        frame.fields["icing_agl_m"][:, 0] = 9999
+        frame.metadata["icing_conflict"][2, 0] = True
+        frame.metadata["thunder_partial"][2, 0] = True
+        with tempfile.TemporaryDirectory() as directory:
+            images = {}
+            for layer in LAYERS:
+                images[layer] = []
+                for i, frame in enumerate(data.frames):
+                    path = Path(directory)/f"{layer}{i}.png"
+                    tiny_render(data, frame, layer, path)
+                    images[layer].append(path)
+            page = write_route_weather_html(data, images, Path(directory)/"viewer.html").read_text()
+        record = json.loads(re.search(r'<script type="application/json" id="data">(.*?)</script>', page, re.S).group(1))
+        for layer in record["layers"]:
+            self.assertEqual(layer["legend"], layer_spec(data.request, layer["id"]))
+            self.assertIn({"kind": "unknown", "text": "Нет данных"}, layer["frameLegend"][0]["keys"])
+        icing = next(layer for layer in record["layers"] if layer["id"] == "icing")
+        self.assertEqual({key["kind"] for key in icing["frameLegend"][0]["keys"]}, {"unknown", "ground", "conflict"})
+        self.assertIn("1450–1450", icing["frameLegend"][0]["notes"][0])
+        self.assertNotIn("9999", icing["frameLegend"][0]["notes"][0])
+        thunder = next(layer for layer in record["layers"] if layer["id"] == "thunder")
+        self.assertIn("partial", {key["kind"] for key in thunder["frameLegend"][0]["keys"]})
+        wind = next(layer for layer in record["layers"] if layer["id"] == "wind")
+        self.assertNotIn("previous-zone", {key["kind"] for key in wind["frameLegend"][0]["keys"]})
+        self.assertIn("previous-zone", {key["kind"] for key in wind["frameLegend"][1]["keys"]})
+        self.assertIn('class="expanded-heading"', page)
+        self.assertIn('class="run-source"', page)
+        self.assertIn('10.12.2026 06:00 UTC', page)
 
 
 class RouteWeatherExportTest(unittest.TestCase):
+    def test_html_geographic_views_do_not_change_video_frames_or_leak_files(self):
+        data = fixture("wind")
+        def render(data, frame, layer, path, **kwargs):
+            tiny_render(data, frame, layer, path)
+            with Image.new("RGB", (60, 50), "blue") as image:
+                image.save(kwargs["map_path"])
+            return path
+        with tempfile.TemporaryDirectory() as directory, patch("route_weather_animation.render_route_weather_frame", render), \
+                patch("route_weather_animation.shutil.which", return_value=None):
+            outputs = write_route_weather_outputs(data, directory)
+            with Image.open(outputs[1][1]) as animation:
+                self.assertEqual(animation.size, (48, 64), "video/GIF must continue using full cards")
+            html = Path(outputs[-1][1]).read_text()
+            record = json.loads(re.search(r'<script type="application/json" id="data">(.*?)</script>', html, re.S).group(1))
+            self.assertTrue(record["layers"][0]["mapOnly"])
+            self.assertEqual(set(Path(outputs[0][1]).parent.iterdir()), {Path(path) for _, path, _ in outputs})
+
     def test_all_layers_archive_contains_exact_frames_gifs_csv_and_manifest(self):
         data = fixture()
         with tempfile.TemporaryDirectory() as directory, patch("route_weather_animation.render_route_weather_frame", tiny_render), \

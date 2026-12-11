@@ -107,26 +107,30 @@ def write_route_weather_outputs(data, output_dir=None, progress_callback=None, c
     outputs = []
     try:
         images = {}
+        html_images = {}
         animations = {}
         total = len(layers)*len(frames)
         for layer in layers:
             images[layer] = []
+            html_images[layer] = []
             for index, frame in enumerate(frames):
                 check_cancel(cancel_event)
                 number = sum(map(len, images.values()))+1
                 _emit(progress_callback, "render", f"{LAYER_NAMES[layer]} · кадр {index+1}/{len(frames)}",
                       current=number, total=total, lead_hour=frame.lead_hour)
                 target = directory/f"{layer}_f{frame.lead_hour:03d}.png"
+                map_target = directory/f"{layer}_map_f{frame.lead_hour:03d}.png"
                 render_route_weather_frame(data, frame, layer, target, previous=frames[index-1] if index else None,
-                                           index=index, pixel_size=1120)
+                                           index=index, pixel_size=1120, map_path=map_target)
                 images[layer].append(target)
+                html_images[layer].append(map_target)
             if data.request["mode"] == "animation" and len(frames) > 1:
                 _emit(progress_callback, "encode", "Создаю анимацию · " + LAYER_NAMES[layer])
                 animations[layer] = encode_route_frames(images[layer], directory/f"{layer}.mp4", cancel_event=cancel_event)
         check_cancel(cancel_event)
         manifest = directory/"manifest.json"
         manifest.write_text(json.dumps(_manifest(data, layers, images), ensure_ascii=False, indent=2), encoding="utf-8")
-        html = write_route_weather_html(data, images, directory/"route_player.html")
+        html = write_route_weather_html(data, images, directory/"route_player.html", map_images_by_layer=html_images)
         csv = export_route_weather_csv(data, directory/"route_weather.csv")
         first = images[layers[0]][0] if len(layers) == 1 else render_route_weather_overview(data, directory/"route_overview.png")
         outputs.append(("image", first, "image/png"))

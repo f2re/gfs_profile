@@ -27,9 +27,37 @@ class RouteWeatherTests(unittest.TestCase):
 
     def test_input_limits_prevent_silent_coercion_and_invalid_times(self):
         for options in ({'wind':float('nan')},{'wind':15.001},{'from':1.5},{'step':0},
-                        {'corridor':0},{'from':120,'to':124,'step':1},{'to':384,'step':1}):
+                        {'corridor':0},{'from':120,'to':124,'step':1},{'to':384,'step':1},
+                        {'context':100},{'context':501},{'context':float('inf')},{'context':True}):
             with self.subTest(options=options), self.assertRaises(GfsProfileError):
                 normalize_route_map_params(options)
+
+    def test_weather_context_is_independent_from_route_corridor(self):
+        a,b=GeoPoint(55.75,37.62,'Москва'),GeoPoint(54.2,37.6,'Тула')
+        narrow=route_geometry(a,b,25,500)
+        wide_corridor=route_geometry(a,b,100,500)
+        self.assertEqual(narrow[3],wide_corridor[3])
+        w,e,s,n=narrow[3]
+        # The regional view includes approaching weather far outside a 50 km corridor.
+        self.assertGreater((e-w)*111*np.cos(np.deg2rad(55)),1000)
+        self.assertGreater((n-s)*110,1100)
+        regional=route_geometry(a,b,50,750)[3]
+        self.assertTrue(regional[0]<w and regional[1]>e and regional[2]<s and regional[3]>n)
+        lat,lon=np.array([[55.0]]),np.array([[38.7]])
+        self.assertFalse(corridor_mask(lat,lon,a,b,25)[0,0])
+        self.assertTrue(corridor_mask(lat,lon,a,b,100)[0,0])
+
+    def test_builder_passes_selected_context_to_regional_download(self):
+        boxes=[]
+        def loader(*args,**kwargs):
+            boxes.append(args[2])
+            return self._frame(*args,**kwargs)
+        for context in (250,1000):
+            data=build_route_weather(self.a,self.b,{'from':24,'mode':'single','context':context},self.run,
+                frame_loader=loader,lead_checker=lambda *a:True)
+            self.assertEqual(data.request['context'],context)
+            self.assertEqual(data.bbox,boxes[-1])
+        self.assertGreater(boxes[1][1]-boxes[1][0],boxes[0][1]-boxes[0][0])
 
     def test_route_window_crosses_hour_120_without_unpublished_hourly_leads(self):
         from gfs_core import canonical_leads

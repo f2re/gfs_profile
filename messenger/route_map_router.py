@@ -14,6 +14,7 @@ from threading import Event, Lock
 from geocode import GeoPoint
 from gfs_core import GfsRun, GfsProfileError, canonical_leads
 from forecast_presentation import forecast_run_label, forecast_valid_range_label
+from route_weather_config import ROUTE_MAP_CONTEXT_KM
 from datetime import timedelta
 from .callback_codec import encode_callback, decode_callback, CallbackCodecError
 from .contracts import ProgressEvent, UiButton
@@ -35,7 +36,10 @@ def _owner(event):
 
 def route_map_payload(action, origin, destination, params, *, event, run=None):
     p = normalize_route_map_params(params)
-    flags = _LAYER_CODES.index(p["layer"]) | (8 if p["wind_field"] == "gust" else 0) | (16 if p["mode"] == "single" else 0)
+    # Bits 5–6 extend the old wire format without increasing its 64-byte payload.
+    # A legacy payload has zero high bits, preserving the new 500 km default.
+    flags = (_LAYER_CODES.index(p["layer"]) | (8 if p["wind_field"] == "gust" else 0)
+             | (16 if p["mode"] == "single" else 0) | (ROUTE_MAP_CONTEXT_KM.index(p["context"]) << 5))
     coords = [int(round(float(v)*10000)) for v in (origin.lat, origin.lon, destination.lat, destination.lon)]
     raw = _WIRE.pack(_owner(event), *coords, p["from"], p["to"], p["step"], p["corridor"], p["level"],
                      round(p["wind"]*10), int(run.date) if run else 0, int(run.cycle) if run else 255, flags)
@@ -51,7 +55,8 @@ def route_map_from_payload(payload, event):
         owner, lat1, lon1, lat2, lon2, start, end, step, corridor, level, wind, date, cycle, flags = _WIRE.unpack(raw)
         if not hmac.compare_digest(owner, _owner(event)):
             raise ValueError("Кнопка принадлежит другому пользователю или чату")
-        if flags & ~31 or (flags & 7) >= len(_LAYER_CODES) or (date == 0) != (cycle == 255):
+        context_code = flags >> 5
+        if context_code >= len(ROUTE_MAP_CONTEXT_KM) or (flags & 7) >= len(_LAYER_CODES) or (date == 0) != (cycle == 255):
             raise ValueError("Повреждены параметры карты")
         if date and cycle not in (0, 6, 12, 18):
             raise ValueError("Некорректный цикл")
@@ -59,7 +64,8 @@ def route_map_from_payload(payload, event):
                   for lat, lon in ((lat1,lon1),(lat2,lon2))]
         if any(not -90 <= p.lat <= 90 or not -180 <= p.lon <= 180 for p in points):
             raise ValueError("Некорректные координаты")
-        p = normalize_route_map_params({"from":start,"to":end,"step":step,"corridor":corridor,"level":level,
+        p = normalize_route_map_params({"from":start,"to":end,"step":step,"corridor":corridor,
+                "context":ROUTE_MAP_CONTEXT_KM[context_code],"level":level,
                 "wind":wind/10,"layer":_LAYER_CODES[flags & 7],"wind_field":"gust" if flags & 8 else "wind",
                 "mode":"single" if flags & 16 else "animation"})
         run = GfsRun(str(date), f"{cycle:02d}") if date else None
@@ -219,7 +225,9 @@ class RouteMapMessengerRouter(MeteogramMessengerRouter):
         b=lambda title,action,q=p:_button(title,action,origin,destination,q,event,run)
         mode="Анимация" if p["mode"]=="animation" else "Одна карта"
         text=(f"🗺️ Погода по маршруту\n{origin.label} → {destination.label}\n{LAYERS[p['layer']]} · {mode}\n"
-              f"+{p['from']}…+{p['to']} ч от расчёта · шаг до {p['step']} ч\nКоридор по {p['corridor']} км с каждой стороны\n")
+              f"+{p['from']}…+{p['to']} ч от расчёта · шаг до {p['step']} ч\n"
+              f"Охват карты — {p['context']} км вокруг маршрута\n"
+              f"Коридор оценки — по {p['corridor']} км с каждой стороны\n")
         if run:
             text+=forecast_run_label(run)+"\n"+forecast_valid_range_label(run.run_datetime_utc+timedelta(hours=p["from"]),run.run_datetime_utc+timedelta(hours=p["to"]))+"\n"
         else:
@@ -275,22 +283,38 @@ class RouteMapMessengerRouter(MeteogramMessengerRouter):
             elif action=="l":
                 buttons=[b(("✓ " if key==p["layer"] else "")+label,"c",{**p,"layer":key}) for key,label in LAYERS.items()]
                 await self._route_map_page(event,gateway,origin,destination,p,run,"Что показать на карте",[buttons[i:i+2] for i in range(0,len(buttons),2)]+[[b("⬅️ Назад","c")]])
+            elif action=="v":
+                text=("Охват карты\nВыберите, сколько километров вокруг маршрута показать для обзора подходящих зон.\n"
+                      f"Коридор оценки остаётся по {p['corridor']} км с каждой стороны.")
+                choices=[b(("✓ " if value==p["context"] else "")+f"{value} км","c",{**p,"context":value})
+                         for value in sorted(ROUTE_MAP_CONTEXT_KM)]
+                await self._route_map_page(event,gateway,origin,destination,p,run,text,
+                    [choices[i:i+2] for i in range(0,len(choices),2)]+[[b("⬅️ Назад","o")]])
+            elif action=="d":
+                text=("Коридор оценки\nШирина полосы по обе стороны маршрута для его сводки. "
+                      "Погода за границами этой полосы остаётся видна на карте.\n"
+                      f"Охват карты — {p['context']} км вокруг маршрута.")
+                await self._route_map_page(event,gateway,origin,destination,p,run,text,
+                    [[b(("✓ " if value==p["corridor"] else "")+f"±{value} км","c",{**p,"corridor":value})
+                      for value in (25,50,100)], [b("⬅️ Назад","o")]])
             elif action in {"o","h"}:
                 if action=="h":
                     text=("Каждый кадр показывает один срок GFS на всём маршруте. Даты указаны в UTC, МСК = UTC + 3 ч.\n"
+                          "Погода показана на всей карте, включая подходящие зоны за пределами коридора. Серый пунктир — коридор оценки маршрута.\n"
                           "Серая штриховка означает отсутствие данных. Цветовая шкала относится к выбранному слою.\n"
                           "Для обледенения выбран уровень давления. Порог сильного ветра задаётся в м/с.\n"
                           "Анимация показывает изменения зон между сроками. Фиолетовый пунктир — зона достижения порога ветра в предыдущий срок.")
                     rows=[[b("⬅️ Назад","c")]]
                 else:
-                    text=("Параметры карты\nШаг по времени, коридор с каждой стороны и порог сильного ветра. "
+                    text=("Параметры карты\nОхват задаёт размер обзора вокруг маршрута, коридор — полосу для его сводки. "
+                          "Шаг по времени и порог сильного ветра настраиваются ниже. "
                           "До 18 кадров в анимации. Показаны подходящие шаги. Уровень обледенения выбирается отдельно.")
                     steps=[]
                     for value in (1,3,6,12,24):
                         try:steps.append(b(f"Шаг {value} ч","c",{**p,"step":value}))
                         except (ValueError,GfsProfileError):continue
-                    rows=[*([steps[i:i+3] for i in range(0,len(steps),3)]),
-                          [b(f"±{v} км","c",{**p,"corridor":v}) for v in (25,50,100)],
+                    rows=[[b("🗺️ Охват карты","v"),b("↔ Коридор оценки","d")],
+                          *([steps[i:i+3] for i in range(0,len(steps),3)]),
                           [b(f"От {v} м/с","c",{**p,"wind":v}) for v in (10,15,20)],
                           [b("Ветер 10 м","c",{**p,"wind_field":"wind"}),b("Порывы","c",{**p,"wind_field":"gust"})],
                           [b("Уровень обледенения","z"),b("⬅️ Назад","c")]]
