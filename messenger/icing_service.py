@@ -125,6 +125,9 @@ def build_icing_product_result(
         data = {key: value for key, value in payload.items() if key not in ("stage", "message")}
         _emit(progress_callback, payload.get("stage", "download"), payload.get("message", "Загружаю GFS"), **data)
     inputs = (input_loader or load_icing_input)(request, progress_callback=progress, cancel_event=cancel_event)
+    if include_icing_research and (inputs.lead != request.lead or
+            (request.run is not None and inputs.run != request.run)):
+        raise ValueError("PILOT-006: map input run or lead mismatch")
     request = replace(request, run=inputs.run)
     check_cancel(cancel_event)
     _emit(progress_callback, "calculate", "3/5 Совмещаю облачность, воду и условия обледенения по высоте",

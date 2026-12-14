@@ -19,3 +19,7 @@ The assumed mass denominator and density approximation are unchanged from v2, ta
 ## Tests
 
 `python -m unittest discover -s tests -p test_pilot006_research.py -v` covers shared point parity, phase separation, missing velocity, conflict, strict terrain, unknown, stale and CSV. Existing CI tests still apply. The existing live smoke additionally compares wider regional and narrow route tiles at the exact +24/+384 real profile keys (not a live client delivery or whole route). The stringent numeric parity checks are explicit; GRIB packing differences may block the gate. Review CI on the exact candidate commit, not a previous release. No independent verification receipt is fabricated.
+
+## Coverage semantics and edge conditions
+
+The candidate CSV distinguishes `unavailable`, `partial` and `complete_sampled` for cloud, Godske overlap and SFIP. A missing terrain reference is unavailable, not complete; a known below-ground node is not a missing above-ground field. `complete_sampled` refers only to the native sampled domain and never implies continuous vertical coverage, absence beyond the domain, or safe flying. A map research request rejects a different source lead/run. Narrow route tiles avoid the +180/-180 normalization seam. Added regression fixtures cover these cases.

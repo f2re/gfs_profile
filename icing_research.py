@@ -57,7 +57,8 @@ def point_request(run, lead, lat, lon, *, width=0.25):
         raise GfsProfileError("PILOT-006: exact native grid point required")
     if width not in (0.25, 0.5):
         raise ValueError("PILOT-006: unsupported tile width")
-    west = min(lon, 180.0 - width)
+    # The regional decoder normalizes +180 to -180; never straddle that seam.
+    west = min(lon, 179.75 - width)
     south = min(lat, 85.0 - width)
     return IcingRequest(run=run, lead=int(lead), point=(lat, lon),
                         bbox=(west, west + width, south, south + width))
@@ -82,17 +83,35 @@ def column_from_input(inputs: IcingInput, lat: float, lon: float) -> ResearchCol
         shape = (len(p), *glat.shape) if name in LEVEL_FIELDS else glat.shape
         if name not in inputs.fields:
             # Whole-field absence is explicit unknown, never clear sky.
-            field = np.full(shape, np.nan)
-        else:
-            field = np.asarray(inputs.fields[name], float)
-            if field.shape != shape:
-                raise GfsProfileError(f"PILOT-006: invalid shape for {name}")
+            raw[name] = np.full((len(p), 1, 1) if name in LEVEL_FIELDS else (1, 1), np.nan)
+            continue
+        field = np.asarray(inputs.fields[name], float)
+        if field.shape != shape:
+            raise GfsProfileError(f"PILOT-006: invalid shape for {name}")
         raw[name] = (field[:, iy:iy+1, ix:ix+1] if name in LEVEL_FIELDS
                      else field[iy:iy+1, ix:ix+1])
     f = compute_icing_fields(**raw, strict_terrain=True)
     ps, zs = float(raw["surface_pressure_pa"][0, 0]), float(raw["surface_height_m"][0, 0])
     key = ColumnKey(inputs.run.date, inputs.run.cycle, int(inputs.lead), lat, lon)
     valid_utc = (inputs.run.run_datetime_utc + timedelta(hours=inputs.lead)).isoformat()
+    heights = raw["height_gpm"][:, 0, 0]
+    coordinate_known = np.isfinite([ps, zs]).all() and ps > 0
+    known_coordinates = np.isfinite(heights) & coordinate_known
+    present_nodes = known_coordinates & (p * 100 <= ps) & (heights >= zs)
+    conflict_column = bool(f["cloud_input_conflict"][0, 0])
+
+    def coverage_status(coverage_key, *valid_keys):
+        """Only complete within sampled native levels; no terrain extrapolation."""
+        if not bool(f[coverage_key][0, 0]):
+            return "unavailable"
+        known = np.logical_and.reduce([f[name][:, 0, 0] for name in valid_keys])
+        if not known_coordinates.all() or (present_nodes & ~known).any() or conflict_column:
+            return "partial"
+        return "complete_sampled"
+
+    cloud_status = coverage_status("cloud_liquid_has_coverage", "cloud_liquid_valid_above_ground")
+    godske_status = coverage_status("cloud_godske_has_coverage", "cloud_liquid_valid_above_ground", "valid_above_ground")
+    sfip_status = coverage_status("composite_has_coverage", "composite_valid_above_ground")
     rows = []
     for k, pressure in enumerate(p):
         def at(name):
@@ -142,9 +161,12 @@ def column_from_input(inputs: IcingInput, lat: float, lon: float) -> ResearchCol
             "column_overlap_available_gpm": _number(f["cloud_godske_sum_gpm"][0, 0]),
             "column_water_path_available_gm2": _number(f["cloud_slwp_gm2"][0, 0]),
             "column_sfip_max_available_0_100": _number(f["composite_index"][0, 0]),
-            "column_cloud_partial": int(f["cloud_profile_missing"][0, 0] or f["cloud_input_conflict"][0, 0]),
-            "column_godske_partial": int(f["cloud_godske_profile_missing"][0, 0] or f["cloud_input_conflict"][0, 0]),
-            "column_sfip_partial": int(f["composite_profile_missing"][0, 0] or f["cloud_input_conflict"][0, 0]),
+            "column_cloud_status": cloud_status,
+            "column_godske_status": godske_status,
+            "column_sfip_status": sfip_status,
+            "column_cloud_partial": int(cloud_status != "complete_sampled"),
+            "column_godske_partial": int(godske_status != "complete_sampled"),
+            "column_sfip_partial": int(sfip_status != "complete_sampled"),
             "column_lower_open": int(f["cloud_godske_lower_open"][0, 0]),
             "column_upper_open": int(f["cloud_godske_upper_open"][0, 0]),
         }

@@ -14,7 +14,7 @@ from gfs_core import GfsRun, GfsProfileError
 from icing_config import ICING_LEVELS_HPA
 from icing_io import IcingInput
 from icing_meteorology import compute_icing_fields
-from icing_research import column_from_input, map_point_column, route_columns, route_rows, write_research_csv
+from icing_research import column_from_input, map_point_column, point_request, route_columns, route_rows, write_research_csv
 
 
 def inputs(*, lead=24):
@@ -110,11 +110,31 @@ class Pilot006ResearchTests(unittest.TestCase):
         self.assertEqual(row["terrain_status"], "unknown")
         self.assertEqual(row["in_route_domain"], "")
         self.assertEqual(row["cloud_liquid_screened_gm3"], "")
+        for kind in ("cloud", "godske", "sfip"):
+            self.assertEqual(row[f"column_{kind}_status"], "unavailable")
+            self.assertEqual(row[f"column_{kind}_partial"], 1)
         case = inputs()
         del case.fields["cloud_water_kgkg"]
         row = column_from_input(case, 55.75, 37.5).rows[0]
         self.assertEqual(row["godske_m8d20"], 1)
         self.assertEqual(row["cloud_liquid_screened_gm3"], "")
+
+    def test_below_ground_is_not_a_missing_above_ground_sample(self):
+        case = inputs()
+        case.fields["surface_height_m"][:] = .5
+        row = column_from_input(case, 55.75, 37.5).rows[1]
+        self.assertEqual(row["column_cloud_status"], "complete_sampled")
+        self.assertEqual(row["column_godske_status"], "complete_sampled")
+        self.assertEqual(row["column_sfip_status"], "complete_sampled")
+        self.assertEqual(row["column_cloud_partial"], 0)
+
+    def test_dateline_tile_never_crosses_normalization_seam(self):
+        case = inputs()
+        for width in (.25, .5):
+            req = point_request(case.run, case.lead, 55.75, 179.75, width=width)
+            self.assertEqual(req.bbox[1], 179.75)
+            self.assertEqual(req.bbox[1] - req.bbox[0], width)
+            self.assertEqual(req.point, (55.75, 179.75))
 
     def test_no_nearest_or_stale_substitution(self):
         case = inputs()
@@ -176,6 +196,15 @@ class Pilot006ServiceIntegrationTests(unittest.TestCase):
             finally:
                 cleanup_product_result(default)
                 cleanup_product_result(candidate)
+
+    def test_map_research_rejects_mismatched_input_time(self):
+        from icing_config import IcingRequest
+        from messenger.icing_service import build_icing_product_result
+        case = inputs(lead=27)
+        request = IcingRequest(run=case.run, lead=24, bbox=(37.5, 37.75, 55.5, 55.75),
+                               point=(55.75, 37.5))
+        with self.assertRaises(ValueError):
+            build_icing_product_result(request, input_loader=lambda *a, **k: case, include_icing_research=True)
 
     def test_route_opt_in_sidecar_and_failure_cleanup(self):
         from geocode import GeoPoint
