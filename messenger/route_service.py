@@ -173,6 +173,7 @@ def build_route_product_result(
     *,
     progress_callback: Callable[[ProgressEvent], None] | None = None,
     run_selector: Callable[[int], GfsRun] | None = None,
+    include_icing_research: bool = False,
 ) -> CommonProductResult:
     params = normalize_route_params({"lead": departure_lead, "speed": speed_kmh, "mode": mode, "spatial_step": spatial_step_km})
     distance, duration, specs, max_lead = route_plan(origin, destination, params)
@@ -184,6 +185,7 @@ def build_route_product_result(
     callback = _progress_adapter(progress_callback)
     route_outputs = []
     csv_path = None
+    research_path = None
     try:
         data = build_route_profile_data(
             selected_run,
@@ -215,12 +217,27 @@ def build_route_product_result(
         terrain = route_terrain_metadata(data)
         if terrain is not None:
             metadata["terrain"] = terrain
+        research_attachments = []
+        if include_icing_research:
+            import os
+            import tempfile
+            from pathlib import Path
+            from icing_research import RESEARCH_METHOD, route_rows, write_research_csv
+            rows = route_rows(data)
+            fd, filename = tempfile.mkstemp(prefix="pilot006_route_", suffix=".csv", dir=csv_path.parent)
+            os.close(fd)
+            research_path = Path(filename)
+            write_research_csv(research_path, rows)
+            metadata["icing_research"] = {"method": RESEARCH_METHOD, "rows": len(rows), "operational": False}
+            research_attachments.append(ProductAttachment("file", research_path, research_path.name,
+                "PILOT-006 · исследовательские поля, не маршрутный балл", "text/csv"))
         return CommonProductResult(
             product="route",
             summary=route_summary(data),
             attachments=[
                 *route_outputs,
                 ProductAttachment("file", csv_path, csv_path.name, "CSV · исходные уровни 0–4 км, время прибытия и диагностика", "text/csv"),
+                *research_attachments,
             ],
             metadata=metadata,
             repeat_command=route_repeat_command(origin, destination, params, selected_run),
@@ -228,4 +245,5 @@ def build_route_product_result(
     except Exception:
         for attachment in route_outputs: attachment.path.unlink(missing_ok=True)
         if csv_path: csv_path.unlink(missing_ok=True)
+        if research_path: research_path.unlink(missing_ok=True)
         raise

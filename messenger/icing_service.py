@@ -113,9 +113,12 @@ def build_icing_product_result(
     input_loader: Callable | None = None,
     calculator: Callable | None = None,
     renderer: Callable | None = None,
+    include_icing_research: bool = False,
 ) -> CommonProductResult:
     """Blocking worker: immutable raw cache, unique delivery files, no platform I/O."""
     request = validate_icing_request(request)
+    if include_icing_research and request.point is None:
+        raise ValueError("PILOT-006: explicit point required for research CSV")
     check_cancel(cancel_event)
     _emit(progress_callback, "check", f"1/5 Проверяю f{request.lead:03d}.idx и поля GFS")
     def progress(payload):
@@ -203,10 +206,20 @@ def build_icing_product_result(
             "composite_scale": "index 0..100, not probability" if request.product == "composite" else None,
             "source_files": [path.name for path in inputs.paths],
         }
+        research_attachments = []
+        if include_icing_research:
+            from icing_research import RESEARCH_METHOD, map_point_column, write_research_csv
+            column = map_point_column(inputs, request.point)
+            research_path = _output_path(directory, request, ".csv")
+            paths.append(research_path)
+            write_research_csv(research_path, column.rows)
+            metadata["icing_research"] = {"method": RESEARCH_METHOD, "rows": len(column.rows), "operational": False}
+            research_attachments.append(ProductAttachment("file", research_path, research_path.name,
+                "PILOT-006 · исследовательские поля", "text/csv"))
         check_cancel(cancel_event)
         return CommonProductResult(
             product="icing", summary=summary,
-            attachments=[ProductAttachment("image", png, png.name, title, "image/png")],
+            attachments=[ProductAttachment("image", png, png.name, title, "image/png"), *research_attachments],
             metadata=metadata, repeat_command=icing_repeat_command(request),
         )
     except BaseException:
