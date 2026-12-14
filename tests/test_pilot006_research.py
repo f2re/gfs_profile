@@ -168,6 +168,26 @@ class Pilot006ResearchTests(unittest.TestCase):
         self.assertEqual(first["run_date"], case.run.date)
 
 
+class Pilot006PackingTests(unittest.TestCase):
+    def test_packing_intervals_are_not_arbitrary_epsilon(self):
+        from pilot006_live_smoke import packing_intervals_overlap
+        self.assertTrue(packing_intervals_overlap(1., 1., None, None))
+        self.assertTrue(packing_intervals_overlap(1., 1.125, .0625, .0625))
+        self.assertFalse(packing_intervals_overlap(1., 1.25, .0625, .0625))
+        self.assertFalse(packing_intervals_overlap(1., 1.125, None, .125))
+        self.assertFalse(packing_intervals_overlap(1., 1.125, -.1, .2))
+        self.assertFalse(packing_intervals_overlap(np.nan, np.nan, 1., 1.))
+
+    def test_cfgrib_cast_not_generic_tolerance(self):
+        from pilot006_live_smoke import _decoded_matches
+        value = 24.699374
+        self.assertTrue(_decoded_matches(float(np.float32(value)), value))
+        self.assertTrue(_decoded_matches(value, value))
+        self.assertFalse(_decoded_matches(value + .001, value))
+        self.assertTrue(_decoded_matches("", None))
+        self.assertFalse(_decoded_matches("", value))
+
+
 class Pilot006ServiceIntegrationTests(unittest.TestCase):
     def test_map_opt_in_sidecar_and_default_unchanged(self):
         from icing_config import IcingRequest
