@@ -295,6 +295,7 @@ def compute_icing_fields(
     pressure_hpa, temperature_k, specific_humidity, height_gpm, cloud_water_kgkg,
     surface_pressure_pa, surface_height_m, *, cloud_fraction_pct=None,
     cloud_ice_kgkg=None, rain_water_kgkg=None, vertical_velocity_pas=None,
+    strict_terrain: bool = False,
 ) -> dict[str, np.ndarray]:
     """Compute diagnostics from aligned (level, y, x) GFS pressure-level fields.
 
@@ -327,7 +328,8 @@ def compute_icing_fields(
     pressure = (p * 100)[:, None, None]
     surface_valid = np.isfinite(ps) & (ps > 0) & np.isfinite(zs)
     pressure_above = (pressure <= ps) & surface_valid
-    above = pressure_above & np.isfinite(z) & (z >= zs - 1.0)
+    # Research opt-in implements PILOT-005; keep release behavior by default.
+    above = pressure_above & np.isfinite(z) & (z >= zs - (0.0 if strict_terrain else 1.0))
     base_valid = above & np.isfinite(t_k) & (t_k > 0) & np.isfinite(q) & (q >= 0) & (q < 1)
     if np.any(base_valid[:-1] & base_valid[1:] & (np.diff(z, axis=0) <= 0)):
         raise ValueError("Геопотенциальная высота не возрастает вверх по профилю")

@@ -95,6 +95,8 @@ def main() -> int:
     _require(long_profile.terrain is not None, "Нет нативной поверхности GFS +384")
     _require(bool((long_profile.dataframe["height_above_model_surface_gpm"] >= 0).all()), "Подземный HGT GFS +384")
     print(f"GFS +384: run {run384.date} {run384.cycle}Z, rows={len(long_profile.dataframe)}")
+    from pilot006_live_smoke import run_pilot006_smoke
+    run_pilot006_smoke(diagnostic, long_profile)
     return 0
 
 

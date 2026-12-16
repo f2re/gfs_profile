@@ -113,15 +113,21 @@ def build_icing_product_result(
     input_loader: Callable | None = None,
     calculator: Callable | None = None,
     renderer: Callable | None = None,
+    include_icing_research: bool = False,
 ) -> CommonProductResult:
     """Blocking worker: immutable raw cache, unique delivery files, no platform I/O."""
     request = validate_icing_request(request)
+    if include_icing_research and request.point is None:
+        raise ValueError("PILOT-006: explicit point required for research CSV")
     check_cancel(cancel_event)
     _emit(progress_callback, "check", f"1/5 Проверяю f{request.lead:03d}.idx и поля GFS")
     def progress(payload):
         data = {key: value for key, value in payload.items() if key not in ("stage", "message")}
         _emit(progress_callback, payload.get("stage", "download"), payload.get("message", "Загружаю GFS"), **data)
     inputs = (input_loader or load_icing_input)(request, progress_callback=progress, cancel_event=cancel_event)
+    if include_icing_research and (inputs.lead != request.lead or
+            (request.run is not None and inputs.run != request.run)):
+        raise ValueError("PILOT-006: map input run or lead mismatch")
     request = replace(request, run=inputs.run)
     check_cancel(cancel_event)
     _emit(progress_callback, "calculate", "3/5 Совмещаю облачность, воду и условия обледенения по высоте",
@@ -203,10 +209,20 @@ def build_icing_product_result(
             "composite_scale": "index 0..100, not probability" if request.product == "composite" else None,
             "source_files": [path.name for path in inputs.paths],
         }
+        research_attachments = []
+        if include_icing_research:
+            from icing_research import RESEARCH_METHOD, map_point_column, write_research_csv
+            column = map_point_column(inputs, request.point)
+            research_path = _output_path(directory, request, ".csv")
+            paths.append(research_path)
+            write_research_csv(research_path, column.rows)
+            metadata["icing_research"] = {"method": RESEARCH_METHOD, "rows": len(column.rows), "operational": False}
+            research_attachments.append(ProductAttachment("file", research_path, research_path.name,
+                "PILOT-006 · исследовательские поля", "text/csv"))
         check_cancel(cancel_event)
         return CommonProductResult(
             product="icing", summary=summary,
-            attachments=[ProductAttachment("image", png, png.name, title, "image/png")],
+            attachments=[ProductAttachment("image", png, png.name, title, "image/png"), *research_attachments],
             metadata=metadata, repeat_command=icing_repeat_command(request),
         )
     except BaseException:
