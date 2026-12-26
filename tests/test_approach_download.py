@@ -60,7 +60,9 @@ class ApproachDownloadTests(unittest.TestCase):
         self.assertEqual(pressure | surface, full)
         self.assertNotIn("lev_surface", pressure)
         self.assertNotIn("lev_850_mb", surface)
-        self.assertTrue({"var_CLMR", "var_CLWMR", "var_VVEL", "lev_850_mb"} <= pressure.keys())
+        for q in (full, pressure):
+            self.assertNotIn("var_CLMR", q)
+            self.assertTrue({"var_CLWMR", "var_VVEL", "lev_850_mb"} <= q.keys())
         self.assertTrue({"lev_cloud_ceiling", "lev_surface", "var_RH", "var_CPRAT"} <= surface.keys())
         self.assertEqual(len(list(self.root.rglob("*.grib2"))), 1)
 

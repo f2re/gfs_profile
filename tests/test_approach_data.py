@@ -44,7 +44,7 @@ class ApproachDataTest(unittest.TestCase):
         self.assertEqual((stamp, columns), (RUN.run_datetime_utc, ["ok"]))
         q = parse_qs(urlsplit(fetch.call_args.args[0]).query, keep_blank_values=True)
         self.assertEqual(q["file"], ["gfs.t18z.pgrb2.0p25.f384"])
-        for key in ("subregion", "lev_cloud_ceiling", "var_CLMR", "var_UGRD", "lev_500_mb"):
+        for key in ("subregion", "lev_cloud_ceiling", "var_CLWMR", "var_UGRD", "lev_500_mb"):
             self.assertIn(key, q)
         self.assertLess(float(q["rightlon"][0]) - float(q["leftlon"][0]), 1)
 
