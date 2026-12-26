@@ -41,6 +41,22 @@ class SectorCube:
     azimuths: np.ndarray
     axis: list
     labels: tuple = LABELS
+    weather: dict | None = None
+
+
+def weather_fields(profiles, shape):
+    """Level fields and column context. Preserve clear (inf) versus unknown (nan)."""
+    out = {}
+    for key in ("cloud_pct", "lwc_gm3", "icing_index", "shear_ms_km", "icing", "turbulence"):
+        def get(row):
+            return (row["hazards"].get(key) if key in HAZARDS else row.get(key))
+        out[key] = np.array([[get(row) for row in col] for col in profiles], float).reshape(shape)
+    out["turbulence"][..., 0] = np.nan
+    for key in ("ceiling_m", "vis_m", "precip_mmh", "gust_ms", "conv_mmh", "cape_jkg",
+                "terrain_m", *COLUMN, "fog", "mist", "blizzard"):
+        values = [p[0]["hazards"].get(key) if key in HAZARDS else p[0].get(key) for p in profiles]
+        out[key] = np.broadcast_to(np.array(values, float).reshape(*shape[:-1], 1), shape)
+    return out
 
 
 def subdivisions(radius):
@@ -231,4 +247,4 @@ def evaluate_sectors(geometry, profiles, heights, prefs, cancel_event=None):
         selected = int(np.argmax((ranks != RANK["na"]).any(axis=(0, 1, 2))))
     return SectorCube(np.array(heights), radii, edges, selected,
                       ranks, incomplete, warn, missing, area_shares(ranks, edges), paths, traces,
-                      u, v, temp, courses, reasons, azimuths, axis)
+                      u, v, temp, courses, reasons, azimuths, axis, weather=weather_fields(profiles, shape))

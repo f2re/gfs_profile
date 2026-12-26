@@ -38,6 +38,7 @@ class ApproachViewerTests(unittest.TestCase):
         self.assertEqual(page.count("</script>"), 1)
         payload = json.loads(page.split("const data=", 1)[1].split(";\n", 1)[0])
         self.assertEqual(payload["title"], title)
+        self.assertEqual(payload["weather"], {})
         self.assertEqual(payload["n"], 3)
         self.assertEqual(payload["edges"], self.cube.edges.tolist())
 
@@ -51,3 +52,33 @@ class ApproachViewerTests(unittest.TestCase):
         self.assertEqual(decode("u", "<i2")[0], 512)
         self.assertEqual(decode("u", "<i2").reshape(ranks.shape)[0, 1, 2, 4], -32768)
         self.assertEqual(decode("reasons", "<u2").reshape(ranks.shape)[0, 2, 5, 4], 1)
+
+    @patch("approach_viewer._background", return_value=("AAAA", False))
+    def test_weather_keeps_vertical_values_and_missing_column_states(self, _background):
+        shape = self.cube.ranks.shape
+        cloud = np.full(shape, np.nan)
+        cloud[0, 1, 2, 4] = 72.125
+        score = np.zeros(shape)
+        score[0, 1, 2, 4] = 36.5
+        icing = (score > 0).astype(float)
+        icing[0, 1, 2, 0] = np.nan
+        ceiling = np.full(shape, np.nan)
+        ceiling[0, 1, 2] = np.inf
+        ceiling[0, 1, 3] = 0
+        self.cube.weather = dict(cloud_pct=cloud, icing_index=score, icing=icing,
+                                 ceiling_m=ceiling, cb=np.full(shape, np.nan))
+        page = viewer_html(self.cube, 55, 37, "Тест", "GFS").decode()
+        fields = json.loads(page.split("const data=", 1)[1].split(";\n", 1)[0])["weather"]
+
+        def decode(key, dtype="<f4", dims=shape):
+            return np.frombuffer(base64.b64decode(fields[key]), dtype=dtype).reshape(dims)
+
+        np.testing.assert_array_equal(decode("cloud_pct"), cloud)
+        np.testing.assert_array_equal(decode("icing_index"), score)
+        np.testing.assert_array_equal(decode("ceiling_m", dims=shape[:-1]), ceiling[..., 0])
+        np.testing.assert_array_equal(decode("icing", "u1")[0, 1, 2, :5], [255, 0, 0, 0, 1])
+        self.assertTrue((decode("cb", "u1", shape[:-1]) == 255).all())
+
+        self.cube.weather["cloud_pct"] = cloud[..., 0]
+        with self.assertRaisesRegex(ValueError, "cloud_pct"):
+            viewer_html(self.cube, 55, 37, "Тест", "GFS")

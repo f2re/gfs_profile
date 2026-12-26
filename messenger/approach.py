@@ -15,6 +15,8 @@ from .contracts import MessengerGateway, NormalizedEvent, UiButton, UiKeyboard
 
 LOG = logging.getLogger(__name__)
 RADII_KM = ("100", "200", "300", "500")
+SECTORS = tuple(map(str, range(13)))
+SPEEDS = ("180", "300", "360", "600")
 HEIGHTS_M = ("500", "1000", "1500", "2000", "3000", "5000")
 SETTINGS_LABEL = "⚙️ Дальность и критерии"
 OPEN = encode_callback("product", "open", "approach")
@@ -26,7 +28,7 @@ CANCEL_KEYS = UiKeyboard.from_rows([[UiButton("✖️ Остановить", "ca
 
 
 async def show_settings(event: NormalizedEvent, gateway: MessengerGateway, argument: str = "", *,
-                        point_token: str = "") -> None:
+                        point_token: str = "", panel: str = "") -> None:
     from approach_settings import settings_text
 
     try:
@@ -40,10 +42,27 @@ async def show_settings(event: NormalizedEvent, gateway: MessengerGateway, argum
                for v in RADII_KM]
     heights = [UiButton(f"{v} м", "callback", encode_callback("approach", "height", v))
                for v in HEIGHTS_M]
+    speeds = [UiButton(f"{v} км/ч", "callback", encode_callback("approach", "speed", v))
+              for v in SPEEDS]
+    timed = [UiButton(label, "callback", encode_callback("approach", "timed", value))
+             for label, value in (("⏱ По времени", "on"), ("Только срезы", "off"))]
     back = (UiButton("🕒 К выбору срока", "callback", encode_callback("approach", "leadpage", f"{point_token}.0"))
             if point_token else UiButton("🧭 Направления подлёта", "callback", OPEN))
-    keyboard = UiKeyboard.from_rows([presets[:2], presets[2:], heights[:3], heights[3:], [back, HOME]])
-    if event.event_type == "CALLBACK" and event.message_id and argument:
+    def button(label, page):
+        return UiButton(label, "callback", encode_callback("approach", "panel", page))
+
+    if panel == "sector":
+        buttons = [UiButton(f"{i:02} · {(i-1)*30:03}°", "callback", encode_callback("approach", "sector", i))
+                   for i in range(1, 13)]
+        auto = UiButton("Автовыбор оси", "callback", encode_callback("approach", "sector", 0))
+        rows = [buttons[i:i+3] for i in range(0, 12, 3)] + [[auto, button("Назад", "main")]]
+    elif panel == "motion":
+        rows = [speeds[:2], speeds[2:], timed, [button("Входной сектор", "sector"), button("Назад", "main")]]
+    else:
+        rows = [presets, heights[:3], heights[3:], [button("⏱ Скорость", "motion"),
+                button("🧭 Сектор", "sector")], [back, HOME]]
+    keyboard = UiKeyboard.from_rows(rows)
+    if event.event_type == "CALLBACK" and event.message_id and (argument or panel):
         try:
             await gateway.edit_text(event.chat_id, event.message_id, text, keyboard=keyboard)
         except Exception:
@@ -148,6 +167,7 @@ class ApproachJobs:
             job.text = header + "Отправляю карту, разрезы и таблицы…"
             with TemporaryDirectory(prefix="gfs-approach-") as folder:
                 for name, data, caption in (
+                    ("time_section.png", result.time_png, "⏱ По времени • облачность, обледенение, болтанка и ВНГО • не для навигации"),
                     ("approach.png", result.map_png, "🧭 Подлёт · 🟢 сильный сигнал · 🟡 средний · 🔴 без срабатываний"),
                     ("approach_sections.png", result.sections_png, "Разрезы по азимутам · высота над землёй"),
                     ("approach.csv", result.csv_bytes, "CSV · оси, доли цветов в секторах и связность"),

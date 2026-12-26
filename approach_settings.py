@@ -33,6 +33,14 @@ class Settings:
     temp: tuple[float, float] = (-35, -25)
     disabled: tuple[str, ...] = ()
 
+    speed: int = 360
+    climb: float = 5
+    descent: float = 5
+    sector: int = 0
+    start: int = 0
+    finish: int = 0
+    timed: bool = True
+
     def edit(self, argument: str) -> Settings:
         if argument.strip().lower() in {"reset", "сброс"}:
             return Settings()
@@ -42,7 +50,30 @@ class Settings:
             key, sep, value = token.partition("=")
             if not sep or not value:
                 raise ValueError("Пример команды /approach_settings radius=300 head=10:15")
-            if key == "height":
+            if key == "timed":
+                if value not in ("on", "off"):
+                    raise ValueError("Используйте timed=on или timed=off.")
+                values[key] = value == "on"
+            elif key in ("speed", "sector", "start", "finish"):
+                if not value.isdecimal() or len(value) > 4:
+                    raise ValueError(f"Параметр {key} задаётся целым числом.")
+                n = int(value)
+                if key == "speed" and not 100 <= n <= 1000:
+                    raise ValueError("Путевая скорость 100…1000 км/ч.")
+                if key == "sector" and not 0 <= n <= 12:
+                    raise ValueError("Сектор 1…12 или 0 для автоматического выбора.")
+                if key in ("start", "finish") and (n > 5000 or n % 250):
+                    raise ValueError("Высота 250…5000 м через 250 м, 0 для автоматического выбора.")
+                values[key] = n
+            elif key in ("climb", "descent"):
+                try:
+                    rate = float(value.replace(",", "."))
+                    if not 0 <= rate <= 50:
+                        raise ValueError
+                except ValueError:
+                    raise ValueError("Набор и снижение 0…50 м/с.") from None
+                values[key] = rate
+            elif key == "height":
                 if not value.isdecimal() or len(value) > 4 or int(value) not in (10, *range(250, 5001, 250)):
                     raise ValueError("Высота карты — 10 м или 250…5000 м с шагом 250 м.")
                 values[key] = int(value)
@@ -76,6 +107,9 @@ class Settings:
 
     def parameters(self) -> str:
         result = [f"radius={self.radius}", f"height={self.height}"]
+        result.extend([f"timed={'on' if self.timed else 'off'}", f"speed={self.speed}",
+                       f"climb={self.climb}", f"descent={self.descent}", f"sector={self.sector}",
+                       f"start={self.start}", f"finish={self.finish}"])
         for key in LIMITS:
             a, b = getattr(self, key)
             result.append(f"{key}={a:g}:{b:g}")
@@ -116,6 +150,10 @@ def settings_text(platform, user_id, argument="") -> str:
     lines = ["🧭 Направления подлёта" + (" • сохранено" if argument.strip() else ""),
              f"Радиус {prefs.radius} км • карта {prefs.height} м над землёй",
              "Срез карты • height=10 или 250…5000 с шагом 250 м",
+             f"⏱ Связность во времени • timed={'on' if prefs.timed else 'off'}",
+             f"Путевая speed={prefs.speed} км/ч • набор climb={prefs.climb:g} и снижение descent={prefs.descent:g} м/с",
+             f"Вход по оси sector={prefs.sector} • высоты start={prefs.start} и finish={prefs.finish} м над землёй",
+             "0 в секторе и высотах — автоматический выбор. Выбранный срок задаёт время входа.",
              "🟡 Диапазоны с границами включительно"]
     for key, (label, unit, _, _) in LIMITS.items():
         a, b = getattr(prefs, key)
@@ -126,6 +164,7 @@ def settings_text(platform, user_id, argument="") -> str:
     lines.extend(["🔴 Все включённые условия ниже порога срабатывания. Серый • неполные данные.",
                   "", "Изменить один или несколько параметров",
                   "/approach_settings radius=200 height=750 cross=5:8",
+                  "/approach_settings speed=300 climb=4 descent=3 sector=2 start=3000 finish=2000",
                   "Для любого условия доступны on и off.",
                   "Вернуть исходные значения /approach_settings reset"])
     return "\n".join(lines)

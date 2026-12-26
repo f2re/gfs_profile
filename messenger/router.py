@@ -334,11 +334,14 @@ class MessengerRouter:
         if event.callback_payload == approach.OPEN:
             await self._text(replace(event, command="approach", text="/approach"), gateway)
             return
-        if data.scope == "approach" and data.action in {"settings", "radius", "height"}:
-            allowed = {"radius": approach.RADII_KM, "height": approach.HEIGHTS_M}
+        if data.scope == "approach" and data.action in {
+                "settings", "radius", "height", "speed", "timed", "sector", "panel"}:
+            allowed = {"radius": approach.RADII_KM, "height": approach.HEIGHTS_M,
+                       "speed": approach.SPEEDS, "timed": ("on", "off"), "sector": approach.SECTORS}
             argument = f"{data.action}={data.value}" if data.value in allowed.get(data.action, ()) else ""
             state = self.sessions.get(event.platform, event.user_id, event.chat_id)
-            await approach.show_settings(event, gateway, argument, point_token=_approach_token(state))
+            panel = data.value if data.action == "panel" else "motion" if data.action in ("speed", "timed") else ""
+            await approach.show_settings(event, gateway, argument, point_token=_approach_token(state), panel=panel)
             return
         if data.scope == "approach" and data.action == "cancel" and self.approaches.active(event):
             await self.approaches.control(event, gateway, "cancel")

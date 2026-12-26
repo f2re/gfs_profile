@@ -195,6 +195,7 @@ def _column(node, f):
             hazards["turbulence"] = _flag(score >= 2, score, theta[i-1], theta[i])
         result.append(dict(
             grid_lat=node[0], grid_lon=node[1], height_m=height, u=_number(u[i]), v=_number(v[i]),
+            cloud_pct=_number(cc[i]), lwc_gm3=_number(liquid[i]), terrain_m=_number(f["orog"]),
             temp_c=_number(t[i] - 273.15), ceiling_m=math.inf if i else agl, hazards=hazards,
             shear_ms_km=_number(shear[i-1] * 1000) if i else None, icing_index=_number(idx[i]),
             vis_m=None if i else _number(f["vis"]), gust_ms=None if i else _number(f["gust"]),

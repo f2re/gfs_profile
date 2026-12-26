@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from base64 import b64encode
 import json
+from html import escape
 
 import numpy as np
 from matplotlib.backends.backend_agg import FigureCanvasAgg
@@ -30,7 +31,32 @@ def _meteorology(values):
     return _pack(np.where(np.isfinite(values), np.rint(values * 100), -32768), "<i2")
 
 
-def viewer_html(cube, lat, lon, name, subtitle, *, settings="") -> bytes:
+_VOLUME = ("cloud_pct", "lwc_gm3", "icing_index", "shear_ms_km")
+_COLUMN = ("ceiling_m", "vis_m", "precip_mmh", "gust_ms", "conv_mmh", "cape_jkg", "terrain_m")
+_FLAGS = ("icing", "turbulence", "cb", "showers", "thunder", "severe", "fog", "mist", "blizzard")
+
+
+def _weather(cube):
+    """Keep absence of a ceiling (+inf), missing data (NaN) and zero distinct."""
+    fields = getattr(cube, "weather", None) or {}
+    packed = {}
+    for key in (*_VOLUME, *_COLUMN, *_FLAGS):
+        if key not in fields:
+            continue
+        values = np.asarray(fields[key], dtype=float)
+        if values.shape != cube.ranks.shape:
+            raise ValueError(f"Неверная размерность поля {key}")
+        if key not in (*_VOLUME, "icing", "turbulence"):
+            # Surface and whole-column fields have one value per location.
+            values = values[..., 0]
+        if key in _FLAGS:
+            packed[key] = _pack(np.where(np.isin(values, (0, 1)), values, 255))
+        else:
+            packed[key] = _pack(values, "<f4")
+    return packed
+
+
+def viewer_html(cube, lat, lon, name, subtitle, *, settings="", time_png=b"", timing="") -> bytes:
     """No external URLs, remote scripts, model requests or browser storage."""
     radius = int(cube.radii[-1])
     image, layers = _background(lat, lon, radius)
@@ -44,11 +70,19 @@ def viewer_html(cube, lat, lon, name, subtitle, *, settings="") -> bytes:
         shares=np.nan_to_num(cube.shares).tolist(), paths=cube.paths.tolist(),
         traces=cube.traces.tolist(), course=_pack(np.rint(cube.courses % 360 * 100), "<u2"),
         reasons=_pack(cube.reason_bits, "<u2"), u=_meteorology(cube.u),
-        v=_meteorology(cube.v), temp=_meteorology(cube.temp_c),
+        v=_meteorology(cube.v), temp=_meteorology(cube.temp_c), weather=_weather(cube),
     )
     # HTML parses script end tags even inside a JS string. Treat all labels as plain text.
     payload = json.dumps(data, allow_nan=False, separators=(",", ":")).replace("<", r"\u003c")
-    return _PAGE.replace("@background@", image).replace("@cube@", payload).encode("utf-8")
+    panel = ""
+    if time_png:
+        panel = ('<details><summary>По времени · открыть карту и вертикальный разрез</summary>'
+                 f'<p>{escape(timing)}</p><img alt="Связность с изменением высоты" '
+                 f'src="data:image/png;base64,{b64encode(time_png).decode("ascii")}"></details>')
+    elif timing:
+        panel = f'<p class="note">{escape(timing)}</p>'
+    return (_PAGE.replace("@background@", image).replace("@timing@", panel)
+            .replace("@cube@", payload).encode("utf-8"))
 
 
 _PAGE = r"""<!doctype html>
@@ -74,9 +108,23 @@ select,button{font:inherit;font-weight:600;border:1px solid #cad6de;border-radiu
 #dirs span{position:absolute;left:0;right:0;bottom:0;height:5px}
 button b{display:block;font-size:15px}button[aria-pressed=true]{color:white;background:#18354a;border-color:#18354a}
 button:hover{border-color:#1b8088}#cut{margin:5px 0}
-#details{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:10px 0}
-#details b{display:block;font-size:17px;letter-spacing:-.02em}
+#details,#aloft,#surface{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:10px 0}
+#details b,#aloft b,#surface b{display:block;font-size:17px;letter-spacing:-.02em}
 #status{margin-top:8px;padding:9px;border-radius:6px;font-weight:650;background:#f1f5f6;font-size:14px;border-left:6px solid}
+details,.note{border-radius:10px;margin-bottom:14px;padding:10px 14px;background:#dfeeea}
+summary{font-weight:650;cursor:pointer}
+details img{max-width:100%;display:block;margin:10px auto}
+details p{white-space:pre-line;margin-top:12px}
+nav{display:flex;gap:5px;flex-wrap:wrap;margin-bottom:10px}
+nav button{font-size:14px;padding:6px 13px}
+#meteorology{margin-bottom:10px}
+#meteorology h3{font-size:14px;margin:10px 0 4px;padding-top:9px;border-top:1px solid #dbe3e6}
+#meteorology p{font-size:13px;margin:4px 0}
+#aloft,#surface{gap:5px}
+#aloft b,#surface b{font-size:15px}
+#share{justify-content:flex-start;gap:4px 14px}
+#level:disabled{opacity:.6}
+[hidden]{display:none!important}
 footer{margin:14px 0}input{accent-color:#18354a}input[type=range]{min-width:80px;flex:1}
 label{font-weight:600;font-size:14px}#share{margin:4px 0 14px;font-size:13px}
 #link{margin-top:10px;border-top:1px solid #dbe3e6;padding-top:10px}
@@ -84,15 +132,17 @@ label{font-weight:600;font-size:14px}#share{margin:4px 0 14px;font-size:13px}
 #levels button{font-size:13px;padding:3px 8px;min-height:31px;border-bottom:3px solid}#trace{vertical-align:middle;width:17px;height:17px}
 #angle{margin:5px 0}#trace:disabled+span{color:#7c8b94}
 @media(max-width:850px){main{grid-template-columns:1fr}body{padding:12px}article{padding:12px}
-section{gap:6px 12px}#details b{font-size:16px}h2{font-size:17px}#share{justify-content:flex-start}}
+nav{display:grid;grid-template-columns:repeat(2,1fr)}nav button{padding:4px}section{gap:6px 12px}#details b,#aloft b,#surface b{font-size:16px}h2{font-size:17px}#share{justify-content:flex-start}}
 </style></head>
 <body>
 <header><div><h1 id="place"></h1><p id="centre"></p></div><b id="time"></b></header>
+@timing@
+<nav id="layers" aria-label="Слой карты и разреза" hidden></nav>
 <section id="legend"></section>
 <noscript>Для просмотра интерактивной карты откройте этот файл в браузере с JavaScript.</noscript>
 <main>
 <article>
-<div class="row"><h2>Высота над землёй</h2><select id="level" aria-label="Высота над землёй"></select></div>
+<div class="row"><h2 id="map-title">Высота над землёй</h2><select id="level" aria-label="Высота над землёй"></select></div>
 <canvas id="map" width="1440" height="1440" aria-label="Карта с выбором азимута и удаления"></canvas>
 <p class="hint" id="tip"></p>
 <div id="link">
@@ -105,11 +155,17 @@ section{gap:6px 12px}#details b{font-size:16px}h2{font-size:17px}#share{justify-
 <div class="row"><h2 id="title"></h2><small id="area"></small></div>
 <div id="dirs"></div><div class="row" id="share"></div>
 <div class="row"><label for="angle" id="bearing"></label><input type="range" id="angle" min="0"></div>
-<div class="row"><small>Высота, м</small><small>Удаление, км · К центру →</small></div>
+<div class="row"><small id="axis">Высота, м</small><small>Удаление, км · К центру →</small></div>
 <canvas id="cut" width="1320" height="540" aria-label="Высотный разрез выбранного азимута"></canvas>
 <div class="row"><label for="dist" id="range"></label><input type="range" id="dist" min="0" dir="rtl"></div>
 <div id="status" aria-live="polite"></div><div id="details"></div>
-<p class="hint">Выберите ячейку разреза, чтобы изменить высоту и удаление. Отрицательная встречная составляющая означает попутный ветер.</p>
+<div id="meteorology" hidden>
+<div id="vertical"><h3 id="alt-heading"></h3><div id="aloft"></div>
+<p class="hint" id="diagnosis"></p></div>
+<h3 id="surface-title">Весь столб и поверхность</h3><div id="surface"></div>
+<p id="events"></p><p id="unknown" class="hint"></p>
+</div>
+<p class="hint" id="select-note"></p>
 </article>
 </main>
 <footer id="source"></footer>
@@ -128,13 +184,13 @@ const number=(field,j)=>{const v=field.getInt16(2*j,true);return v===-32768?NaN:
 const ink='#18354a', tau=2*Math.PI, R=720/1.26;
 const num=i=>String(i+1).padStart(2,'0'), az=i=>String(i*30).padStart(3,'0')+'°';
 const fmt=(v,digits=1)=>Number.isFinite(v)?v.toFixed(digits).replace('.',','):'—';
-const pct=v=>v>0&&v<.0005?'<0,1%':v<1&&v>.9995?'>99,9%':fmt(v*100)+'%';
+const pct=v=>v>0&&v<.0005?'<0,1%':v<1-1e-10&&v>.9995?'>99,9%':fmt(v*100)+'%';
 const point=(i,a,j)=>(i*n+a)*D+j, bearing=(i,a)=>(i*30-15+(a+.5)*30/n+360)%360;
 let sector=0, sub=n>>1, h=data.selected, d=(D-1)>>1;
 el('place').textContent='Направления подлёта · '+data.title;
 el('centre').textContent='Центр '+fmt(data.lat,4)+'°, '+fmt(data.lon,4)+'° · '+radius+' км · шаг 10 км';
 el('time').textContent=data.subtitle;
-el('tip').textContent='Нажмите на карту, чтобы выбрать азимут и удаление. Окружности через '+step+' км. Штриховка обозначает Cb, ливни, грозы или ОЯП в столбе. Точки отмечают неполные данные.';
+const guide='Нажмите на карту, чтобы выбрать азимут и удаление. Окружности через '+step+' км. Штриховка обозначает Cb, ливни, грозы или ОЯП в столбе. Точки отмечают неполные данные.';
 el('source').textContent='Внизу учтены ветер на 10 м, температура на 2 м и явления в столбе. Разрешение модели ограничивает детализацию. Цвет не определяет допуск к полёту. NOAA/NCEP GFS'+(data.layers?' · Natural Earth':' · Схема без географического фона');
 if(data.settings){
  const row=document.createElement('p');row.textContent='Настройки расчёта · '+data.settings;
@@ -144,7 +200,79 @@ function swatch(parent,label,color){
  const item=document.createElement('span'), chip=document.createElement('i');
  chip.style.background=color;item.append(chip,label);parent.append(item);
 }
-for(const k of [4,3,1,2,0])swatch(el('legend'),names[k],pal[k]);
+const wx=data.weather||{}, field={}, flags={};
+for(const [key,raw] of Object.entries(wx)){
+ if(['cloud_pct','lwc_gm3','icing_index','shear_ms_km','ceiling_m','vis_m','precip_mmh',
+     'gust_ms','conv_mmh','cape_jkg','terrain_m'].includes(key)){
+  field[key]=words(raw)
+ }else flags[key]=bytes(raw)
+}
+const value=(key,i)=>field[key]?.getFloat32(4*i,true)??NaN;
+const flag=(key,i)=>flags[key]?.[i]??255;
+const missing='#95A3B2';
+const layers={
+ rank:{title:'Общая оценка',colors:pal,labels:names,order:[4,3,1,2,0]},
+ cloud:{title:'Облачность',colors:['#EEF5F6','#B6DCE4','#73B3CD','#417FA7','#21476B',missing],
+        labels:['0%','>0 и <25%','25–<50%','50–<75%','75–100%','Нет данных']},
+ ice:{title:'Обледенение',colors:['#EBF3F5','#B4D5F0','#789BD5','#5D60BA','#48347D','#D45A3A',missing],
+      labels:['Нет сигнала','SFIP >0 и <25','25–<50','50–<75','75–100','Замерзающий дождь','Нет данных']},
+ base:{title:'ВНГО',colors:['#7E4162','#C16E64','#E2AB56','#A2BFC5','#456F86','#EFF4F4',missing],
+       labels:['<200 м','200–400 м','>400 и <1000 м','1000–<2000 м','≥2000 м','Потолка нет','Нет данных']}
+};
+let layer='rank',scheme=layers.rank,colors=pal,indices=rank,rgb;
+function layerBin(p,k){
+ const j=p*H+k;
+ if(layer==='base'){
+  const z=value('ceiling_m',p);
+  return z===Infinity?5:!Number.isFinite(z)||z<0?6:z<200?0:z<=400?1:z<1000?2:z<2000?3:4
+ }
+ if(layer==='cloud'){
+  const c=value('cloud_pct',j);
+  return c<0||c>100||!Number.isFinite(c)?5:c===0?0:c<25?1:c<50?2:c<75?3:4
+ }
+ const signal=flag('icing',j),score=value('icing_index',j);
+ if(signal===0)return 0;
+ if(signal!==1)return 6;
+ if(k===0)return 5;
+ return score>0&&score<=100?(score<25?1:score<50?2:score<75?3:4):6
+}
+function chooseLayer(key){
+ layer=key;scheme=layers[key];colors=scheme.colors;
+ rgb=colors.map(s=>[1,3,5].map(i=>parseInt(s.slice(i,i+2),16)));
+ indices=layer==='rank'?rank:Uint8Array.from({length:rank.length},(_,i)=>layerBin(Math.floor(i/H),i%H));
+ for(const b of el('layers').children)b.setAttribute('aria-pressed',b.dataset.layer===key);
+ el('legend').replaceChildren();
+ for(const k of scheme.order||colors.keys())swatch(el('legend'),scheme.labels[k],colors[k]);
+ const base=key==='base';
+ el('map-title').textContent=base?'ВНГО над землёй · весь столб':'Высота над землёй';
+ el('axis').textContent=base?'ВНГО, м':'Высота, м';
+ el('details').hidden=el('vertical').hidden=level.hidden=base;
+ cut.height=base?164:540;
+ el('link').hidden=key!=='rank';
+ el('tip').textContent=key==='rank'?guide:'Пунктир показывает разрез. Окружности через '+step+' км. '+{
+   cloud:'Доля облачности на выбранной высоте. В нижнем ряду могут отсутствовать данные.',
+   ice:'SFIP — модельный индекс от 0 до 100. Его значения не являются вероятностью. Нижний ряд показывает замерзающий дождь.',
+   base:'Одна высота потолка на каждый столб. Полоса показывает ВНГО вдоль выбранного азимута. Границы цветовой шкалы фиксированы.'
+ }[key];
+ el('select-note').textContent=base?'Выберите удаление на полосе ВНГО или на карте.':
+   'Выберите ячейку разреза, чтобы изменить высоту и удаление. Отрицательная встречная составляющая означает попутный ветер.';
+ cut.setAttribute('aria-label',base?'Высота нижней границы облаков по удалению':'Высотный разрез выбранного азимута')
+}
+for(const [key,ok] of [['rank',true],['cloud',field.cloud_pct],['ice',flags.icing],['base',field.ceiling_m]]){
+ if(!ok)continue;
+ const b=document.createElement('button');b.dataset.layer=key;b.textContent=layers[key].title;
+ b.onclick=()=>{chooseLayer(key);show()};el('layers').append(b)
+}
+el('layers').hidden=el('layers').children.length===1;
+el('meteorology').hidden=!Object.keys(wx).length;
+function coverage(s){
+ if(layer==='rank')return data.shares[s][h];
+ const result=colors.map(()=>0);
+ for(let a=0;a<n;a++)for(let j=0;j<D;j++){
+  result[indices[point(s,a,j)*H+h]]+=(edges[j+1]**2-edges[j]**2)/(radius**2*n)
+ }
+ return result
+}
 angle.max=n-1;dist.max=D-1;
 heights.forEach((alt,k)=>level.add(new Option(alt+' м'+(k?'':' · поверхность'),k)));
 for(let i=0;i<12;i++){
@@ -155,7 +283,7 @@ for(let i=0;i<12;i++){
 // Precomputed pixel-to-bin lookup avoids anti-alias seams and extra map downloads.
 const cm=map.getContext('2d'), raster=cm.createImageData(1440,1440);
 const grid=new Int32Array(1440*1440).fill(-1);
-const rgb=pal.map(s=>[1,3,5].map(i=>parseInt(s.slice(i,i+2),16)));
+
 const bins=new Uint16Array(10001);
 for(let j=0,k=0;j<=10000;j++){while(k<D-1&&j*radius/10000>=edges[k+1])k++;bins[j]=k}
 for(let y=0;y<1440;y++)for(let x=0;x<1440;x++){
@@ -168,9 +296,9 @@ function plan(){
  const c=cm,pixels=raster.data;
  for(let i=0;i<grid.length;i++){
   const p=grid[i];if(p<0)continue;
-  const v=rank[p*H+h],x=i%1440,y=(i/1440)|0;
-  const hatch=column[p]&1&&(x+y)%15<3;
-  const dot=(v&8||column[p]&2)&&x%12<4&&y%12<4;
+  const v=indices[p*H+h],x=i%1440,y=(i/1440)|0;
+  const hatch=layer==='rank'&&column[p]&1&&(x+y)%15<3;
+  const dot=layer==='rank'&&(v&8||column[p]&2)&&x%12<4&&y%12<4;
   const color=hatch||dot?[32,48,62]:rgb[v&7],k=i*4;
   pixels[k]=color[0];pixels[k+1]=color[1];pixels[k+2]=color[2];
   pixels[k+3]=hatch||dot?225:Math.floor(p/(D*n))===sector?188:146
@@ -193,7 +321,7 @@ function plan(){
  const a=bearing(sector,sub)*tau/360;
  c.beginPath();c.moveTo(0,0);c.lineTo(R*Math.sin(a),-R*Math.cos(a));
  c.strokeStyle=ink;c.lineWidth=3;c.setLineDash([11,8]);c.stroke();c.setLineDash([]);
- if(trace.checked&&!trace.disabled){
+ if(layer==='rank'&&trace.checked&&!trace.disabled){
   c.beginPath();
   data.traces[sector][h].forEach((q,j)=>{
    const b=bearing(sector,q)*tau/360,r=radii[j]*R/radius;
@@ -207,19 +335,32 @@ function plan(){
  c.fill();c.strokeStyle='white';c.lineWidth=5;c.stroke();c.restore()
 }
 const w=1210/D,y=480/H;
+function ceilingStrip(c){
+ c.clearRect(0,0,1320,164);c.font='29px system-ui';c.textAlign='center';c.textBaseline='middle';
+ for(let j=0;j<D;j++){
+  const p=point(sector,sub,j),left=92+(D-j-1)*w,z=value('ceiling_m',p);
+  c.fillStyle=colors[indices[p*H]];c.fillRect(left,46,w-1,64);
+  if(j!==D-1&&(radii[j]%step||radius-radii[j]<step*.65))continue;
+  c.fillStyle=ink;c.fillText(z===Infinity?'нет':fmt(z,0),left+w/2,20);
+  c.fillText(radii[j],left+w/2,140)
+ }
+ c.fillStyle=ink;c.fillText('м',35,20);c.fillText('км',35,140);
+ c.strokeStyle=ink;c.lineWidth=4;c.strokeRect(92+(D-d-1)*w,46,w,64)
+}
 function section(){
  const c=cut.getContext('2d');
+ if(layer==='base'){ceilingStrip(c);return}
  c.clearRect(0,0,1320,540);c.font='30px system-ui';c.textAlign='right';c.textBaseline='middle';
  for(let k=0;k<H;k++){
   const top=8+(H-k-1)*y;
   c.fillStyle=ink;if(k%4===0)c.fillText(heights[k],82,top+y/2);
   for(let j=0;j<D;j++){
-   const p=point(sector,sub,j),v=rank[p*H+k],left=92+(D-j-1)*w;
-   c.fillStyle=pal[v&7];c.fillRect(left,top,w-1,y-1);
-   if(column[p]&1){
+   const p=point(sector,sub,j),v=indices[p*H+k],left=92+(D-j-1)*w;
+   c.fillStyle=colors[v&7];c.fillRect(left,top,w-1,y-1);
+   if(layer==='rank'&&column[p]&1){
     c.beginPath();c.moveTo(left,top+y);c.lineTo(left+w,top);c.strokeStyle=ink;c.lineWidth=2;c.stroke()
    }
-   if(v&8||column[p]&2){
+   if(layer==='rank'&&(v&8||column[p]&2)){
     c.fillStyle=ink;c.fillRect(left+w/2-2,top+y/2-2,4,4)
    }
   }
@@ -232,6 +373,46 @@ function section(){
  const left=92+(D-d-1)*w,top=8+(H-h-1)*y;
  c.strokeStyle=ink;c.lineWidth=4;c.strokeRect(left,8,w,480);c.strokeRect(92,top,1210,y);
  c.strokeStyle='white';c.strokeRect(left+3,top+3,w-6,y-6)
+}
+function metric(parent,label,text){
+ const item=document.createElement('div'), title=document.createElement('small'), reading=document.createElement('b');
+ title.textContent=label;reading.textContent=text;item.append(title,reading);parent.append(item)
+}
+function measure(x,digits,unit){
+ if(!Number.isFinite(x))return '—';
+ if(x>0&&x<10**(-digits))return '<'+fmt(10**(-digits),digits)+unit;
+ return fmt(x,digits)+unit
+}
+function meteo(p,i){
+ if(el('meteorology').hidden)return;
+ const aloft=el('aloft'),ground=el('surface'),ceiling=value('ceiling_m',p);
+ const signal=f=>f===1?'есть':f===0?'нет':'—';
+ aloft.replaceChildren();ground.replaceChildren();
+ el('alt-heading').textContent=h?'На высоте '+heights[h]+' м':'У поверхности';
+ metric(aloft,'Облачность',measure(value('cloud_pct',i),1,'%'));
+ metric(aloft,'Водность',measure(value('lwc_gm3',i),4,' г/м³'));
+ metric(aloft,'SFIP · 0–100',h?measure(value('icing_index',i),1,''):'—');
+ metric(aloft,h?'Обледенение':'Замерз. дождь',signal(flag('icing',i)));
+ metric(aloft,'Сдвиг ветра',h?measure(value('shear_ms_km',i),1,' м/с/км'):'—');
+ metric(aloft,'Болтанка',h?signal(flag('turbulence',i)):'—');
+ el('diagnosis').textContent=h?'Сдвиг и болтанка относятся к слою '+heights[h-1]+'–'+heights[h]+' м. SFIP — индекс, не вероятность.':
+   'На 10 м используется признак замерзающего дождя GFS (CFRZR). SFIP и болтанка здесь не оцениваются.';
+ metric(ground,'ВНГО',ceiling===Infinity?'нет потолка':measure(ceiling,0,' м'));
+ metric(ground,'Видимость',measure(value('vis_m',p),0,' м'));
+ metric(ground,'Осадки',measure(value('precip_mmh',p),2,' мм/ч'));
+ if(field.gust_ms)metric(ground,'Порывы',measure(value('gust_ms',p),1,' м/с'));
+ if(field.cape_jkg)metric(ground,'CAPE',measure(value('cape_jkg',p),0,' Дж/кг'));
+ if(field.conv_mmh)metric(ground,'Конв. осадки',measure(value('conv_mmh',p),2,' мм/ч'));
+ const terrain=value('terrain_m',p);
+ el('surface-title').textContent='Весь столб и поверхность'+(Number.isFinite(terrain)?' · рельеф '+fmt(terrain,0)+' м над ур. моря':'');
+ const yes=[],unknown=[];
+ for(const [key,label] of Object.entries({cb:'Cb',showers:'ливень',thunder:'гроза',severe:'ОЯП',fog:'туман',mist:'дымка',blizzard:'метель'})){
+  const v=flag(key,p);
+  if(v===1)yes.push(label);else if(v!==0)unknown.push(label)
+ }
+ el('events').textContent=yes.length?'Признаки явлений · '+yes.join(', '):
+     unknown.length===7?'Признаки явлений не оценены.':'По доступным полям нет сигналов явлений в столбе.';
+ el('unknown').textContent=(unknown.length?'Нет данных · '+unknown.join(', ')+'. ':'')+'Прочерк означает отсутствие данных или неприменимость показателя.'
 }
 function show(){
  level.value=h;dist.value=d;angle.value=sub;
@@ -253,34 +434,40 @@ function show(){
  plan();section();
  [...el('dirs').children].forEach((b,i)=>{
   b.setAttribute('aria-pressed',sector===i);
-  const stops=[];let s=0;
-  for(const k of [4,3,1,2,0]){
-   const t=s+100*data.shares[i][h][k];stops.push(pal[k]+' '+s+'% '+t+'%');s=t
+  const stops=[],parts=coverage(i);let s=0;
+  for(const k of scheme.order||colors.keys()){
+   const t=s+100*parts[k];stops.push(colors[k]+' '+s+'% '+t+'%');s=t
   }
   b.lastChild.style.background='linear-gradient(90deg,'+stops.join(',')+')'
  });
  el('title').textContent='Сектор № '+num(sector)+' · '+az(sector);
- el('area').textContent='Доли площади на '+heights[h]+' м';
- const shares=data.shares[sector][h];el('share').replaceChildren();
- for(const k of [4,3,1,2,0])if(shares[k]||k===4||k===1){
-  swatch(el('share'),['Вне оценки','Нет сигнала','Пропуски','Средний','Сильный'][k]+' '+pct(shares[k]),pal[k])
+ el('area').textContent=layer==='base'?'Доли площади по ВНГО':'Доли площади на '+heights[h]+' м';
+ const shares=coverage(sector);el('share').replaceChildren();
+ for(const k of scheme.order||colors.keys())if(shares[k]||layer==='rank'&&(k===4||k===1)){
+  const labels=layer==='rank'?['Вне оценки','Нет сигнала','Пропуски','Средний','Сильный']:scheme.labels;
+  swatch(el('share'),labels[k]+' · '+pct(shares[k]),colors[k])
  }
  const p=point(sector,sub,d),i=p*H+h,v=rank[i],bits=reasons.getUint16(i*2,true);
  const u=number(U,i),north=number(V,i),t=number(T,i),course=courses.getUint16(p*2,true)/100%360;
  const a=course*tau/360,head=-u*Math.sin(a)-north*Math.cos(a),cross=Math.abs(u*Math.cos(a)-north*Math.sin(a));
  el('bearing').textContent='Разрез · '+fmt(bearing(sector,sub))+'°';
- el('range').textContent=radii[d]+' км · '+heights[h]+' м';
+ el('range').textContent=radii[d]+' км'+(layer==='base'?'':' · '+heights[h]+' м');
+ meteo(p,i);
+ if(layer==='base'){
+  const z=value('ceiling_m',p);
+  el('status').style.borderColor=colors[indices[i]];
+  el('status').textContent='ВНГО · '+(z===Infinity?'нет потолка':Number.isFinite(z)?measure(z,0,' м над землёй'):'нет данных');
+  return
+ }
  const labels=data.labels.filter((s,k)=>bits&(1<<k));
  if(column[p]&1)labels.push('сигнал в столбе');
  if(v&8||column[p]&2)labels.push('данные неполны');
- el('status').style.borderColor=pal[v&7];el('status').textContent=[names[v&7],...labels].join(' · ');
+ el('status').style.borderColor=pal[v&7];el('status').textContent=[layer==='rank'?names[v&7]:'Общая оценка · '+names[v&7],...labels].join(' · ');
  el('details').replaceChildren();
  for(const [label,value,unit] of [['Встречный',head,' м/с'],['Боковой',cross,' м/с'],['Температура',t,' °C'],
           ['Ветер от',u||north?(Math.atan2(-u,-north)*360/tau+360)%360:NaN,'°'],
           ['Скорость',Math.hypot(u,north),' м/с'],['Курс к центру',course,'°']]){
-  const item=document.createElement('div'), title=document.createElement('small'), reading=document.createElement('b');
-  title.textContent=label;reading.textContent=Number.isFinite(value)?fmt(value)+unit:'—';
-  item.append(title,reading);el('details').append(item)
+  metric(el('details'),label,Number.isFinite(value)?fmt(value)+unit:'—')
  }
 }
 level.onchange=()=>{h=+level.value;show()};dist.oninput=()=>{d=+dist.value;show()};
@@ -288,7 +475,7 @@ angle.oninput=()=>{sub=+angle.value;show()};trace.onchange=show;
 const clamp=(i,k)=>Math.max(0,Math.min(k-1,i));
 cut.onclick=e=>{
  d=clamp(D-1-Math.floor((1320*e.offsetX/cut.clientWidth-92)/w),D);
- h=clamp(H-1-Math.floor((540*e.offsetY/cut.clientHeight-8)/y),H);show()
+ if(layer!=='base')h=clamp(H-1-Math.floor((540*e.offsetY/cut.clientHeight-8)/y),H);show()
 };
 map.onclick=e=>{
  const x=e.offsetX/map.clientWidth-.5,y=.5-e.offsetY/map.clientHeight,r=Math.hypot(x,y)*2.52;
@@ -299,5 +486,5 @@ map.onclick=e=>{
  if(r<=1)d=bins[Math.round(10000*r)];
  show()
 };
-show()
+chooseLayer('rank');show()
 </script></body></html>"""

@@ -1,4 +1,4 @@
-"""Radial, single-valid-time GFS approach product. No transport dependencies."""
+"""Sector diagnostics and time-dependent GFS connectivity. No transport dependencies."""
 from __future__ import annotations
 
 import csv
@@ -17,7 +17,7 @@ from gfs_core import GfsProfileError, snap_to_gfs_grid, validate_lead
 GEOD = Geod(ellps="WGS84")
 RANK = {"na": 0, "red": 1, "gray": 2, "yellow": 3, "green": 4}
 COLUMN_ONLY = set(HAZARDS) - {"turbulence", "icing"}
-METHOD = "approach_v2"
+METHOD = "approach_v3"
 
 
 @dataclass(frozen=True)
@@ -27,6 +27,7 @@ class ApproachResult:
     sections_png: bytes
     csv_bytes: bytes
     bundle: bytes = b""
+    time_png: bytes = b""
 
 
 def radial_geometry(lat, lon, radius):
@@ -108,6 +109,7 @@ def diagnose(geometry, profiles, heights, prefs):
             if not applicable[height == 10]:
                 color, reasons, missing = "na", (), ()
             rows.append({**sample, **point, "height_m": height, "head_ms": head, "cross_ms": cross,
+                         "column_ceiling_m": profile[0]["ceiling_m"],
                          "color": color, "reasons": reasons, "missing": missing, "incomplete": bool(missing)})
     return rows
 
@@ -123,7 +125,8 @@ def export_csv(rows, run_dt, lead, prefs, source, *, cube=None):
     writer = csv.writer(stream, delimiter=";")
     numeric = ("number", "azimuth", "course_deg", "distance_km", "height_m", "lat", "lon",
                "grid_lat", "grid_lon", "u", "v", "head_ms", "cross_ms", "temp_c", "ceiling_m",
-               "vis_m", "gust_ms", "precip_mmh", "conv_mmh", "cape_jkg", "shear_ms_km", "icing_index")
+               "vis_m", "gust_ms", "precip_mmh", "conv_mmh", "cape_jkg", "shear_ms_km", "icing_index",
+               "cloud_pct", "lwc_gm3", "terrain_m", "column_ceiling_m")
     extras = []
     if cube is not None:
         from approach_sectors import PATH_NAMES
@@ -145,7 +148,8 @@ def export_csv(rows, run_dt, lead, prefs, source, *, cube=None):
                 flags.append("NA")
             else:
                 flags.append("" if signal is None or not math.isfinite(signal) else int(signal))
-        clear = int(r["ceiling_m"] == math.inf) if surface and r["ceiling_m"] is not None else ""
+        base = r.get("column_ceiling_m", r["ceiling_m"] if surface else None)
+        clear = int(base == math.inf) if base is not None else ""
         if cube is not None:
             s, d, h = r["number"] - 1, r["distance_km"] // 10, levels[r["height_m"]]
             ring = np.bincount(cube.ranks[s, :, d, h], minlength=len(RANK)) / width
@@ -160,7 +164,7 @@ def export_csv(rows, run_dt, lead, prefs, source, *, cube=None):
     return stream.getvalue().encode("utf-8-sig")
 
 
-def _summary(cube, name, lat, lon, prefs, subtitle):
+def _summary(cube, name, lat, lon, prefs, subtitle, timing=""):
     center = cube.axis[0]
     h = cube.selected
     lines = [f"🧭 Подлёт • {name}", subtitle,
@@ -177,6 +181,19 @@ def _summary(cube, name, lat, lon, prefs, subtitle):
     for first in range(0, 12, 3):
         lines.append("   ".join(f"{s+1:02} · {pct(shares[s, RANK['green']])}/{pct(shares[s, RANK['red']])}"
                                 for s in range(first, first+3)))
+    def fmt(value, unit):
+        if value is None or not math.isfinite(value):
+            return "н/д"
+        digits = {"м": 0, "%": 1, "г/м³": 4}[unit]
+        return f"{value:.{digits}f} {unit}".replace(".", ",")
+    ceiling = center["ceiling_m"]
+    base = "нет потолка" if ceiling == math.inf else fmt(ceiling, "м")
+    lines.append(f"В центре • ВНГО {base} • видимость {fmt(center.get('vis_m'), 'м')}")
+    if h:
+        row = cube.axis[h]
+        ice = {True: "есть", False: "нет"}.get(row["hazards"].get("icing"), "н/д")
+        lines.append(f"На {cube.heights[h]} м • облачность {fmt(row.get('cloud_pct'), '%')} • "
+                     f"водность {fmt(row.get('lwc_gm3'), 'г/м³')} • обледенение {ice}")
     signals = cube.axis[h]["hazards"]
     at_center = [label for k, label in HAZARDS.items() if k not in prefs.disabled and signals.get(k)]
     if at_center:
@@ -194,25 +211,38 @@ def _summary(cube, name, lat, lon, prefs, subtitle):
         lines.append("Есть пропуски. Проверьте серые и отмеченные ячейки.")
     if prefs.disabled:
         lines.append("Отключено • " + ", ".join(prefs.disabled))
+    if timing:
+        lines.append(timing)
     lines.append("Связность по модели не подтверждает возможность полёта.")
     return "\n".join(lines)
 
 
-def _bundle(cube, viewer, run_dt, lead, prefs, source, cancel_event=None):
+def _bundle(cube, viewer, run_dt, lead, prefs, source, cancel_event=None, *, track=None, time_png=b"", timing=""):
     """Archive the offline viewer and the full polar grid without a large text buffer."""
     out = BytesIO()
     order = sorted(RANK, key=RANK.get)
     with ZipFile(out, "w", ZIP_DEFLATED, compresslevel=4) as archive:
         archive.writestr("approach.html", viewer)
+        if track is not None:
+            from approach_time import time_csv
+            archive.writestr("time_section.csv", time_csv(track))
+            archive.writestr("time_section.png", time_png)
         archive.writestr("source.txt", f"{source}\n{run_dt.isoformat()} +{lead} h\n"
                          f"{METHOD}\n{prefs.parameters()}\n"
                          f"center={cube.axis[0]['lat']},{cube.axis[0]['lon']}\n"
                          "azimuth_deg from center, height_m AGL, head_ms positive for headwinds\n"
-                         "green=strong signal, yellow=intermediate, red=no trigger, gray=unknown, na=inapplicable")
+                         "green=strong signal, yellow=intermediate, red=no trigger, gray=unknown, na=inapplicable\n"
+                         "cells.csv: 10 m icing = CFRZR, ceiling_m and surface fields apply to the column.\n"
+                         "time_section: UTC at each ring, level_agl_m = vertical sample, height = chain AGL.\n"
+                         "severity = incoming segment (0 no trigger, 1 intermediate). 1st repeats 2nd.\n"
+                         "Icing/turbulence and SFIP = maximum, ceiling and visibility = minimum over bounding times.\n"
+                         f"{timing}\nМодельная диагностика. Не для навигации.")
         with archive.open("cells.csv", "w") as binary, TextIOWrapper(binary, "utf-8-sig", newline="") as stream:
             writer = csv.writer(stream, delimiter=";")
+            weather = cube.weather or {}
             writer.writerow(["number", "azimuth_deg", "distance_km", "height_m", "course_deg", "head_ms",
-                             "cross_ms", "temp_c", "color", "reasons", "incomplete", "column_warn", "column_missing"])
+                             "cross_ms", "temp_c", "color", "reasons", "incomplete", "column_warn", "column_missing",
+                             *weather, "clear_ceiling"])
             labels = {int(bits): ", ".join(label for i, label in enumerate(cube.labels) if bits & (1 << i))
                       for bits in np.unique(cube.reason_bits)}
             head, cross = wind_components_array(cube.u, cube.v, cube.courses[..., None])
@@ -223,10 +253,13 @@ def _bundle(cube, viewer, run_dt, lead, prefs, source, cancel_event=None):
                     p = (s, j, d)
                     for h, height in enumerate(cube.heights):
                         pos = (*p, h)
+                        base = weather["ceiling_m"][pos] if "ceiling_m" in weather else np.nan
                         writer.writerow([s+1, _cell(cube.azimuths[s, j]), km, height, _cell(cube.courses[p]),
                                          _cell(head[pos]), _cell(cross[pos]), _cell(cube.temp_c[pos]),
                                          order[cube.ranks[pos]], labels[cube.reason_bits[pos]],
-                                         int(cube.incomplete[pos]), int(cube.column_warn[p]), int(cube.column_missing[p])])
+                                         int(cube.incomplete[pos]), int(cube.column_warn[p]), int(cube.column_missing[p]),
+                                         *(_cell(values[pos]) for values in weather.values()),
+                                         "" if math.isnan(base) else int(base == math.inf)])
     return out.getvalue()
 
 
@@ -244,16 +277,26 @@ def build_approach(lat, lon, lead, name, platform, user_id, progress=None, run=N
     if progress:
         progress({"stage": "map_done", "message": "Считаю площади и проверяю связность по высотам…"})
     cube = evaluate_sectors(geometry, profiles, HEIGHTS, prefs, cancel_event)
+    track, timing, time_png = None, "", b""
+    if prefs.timed:
+        from approach_time import timed_product, time_summary
+        track, reason = timed_product(geometry, profiles, run_dt, lead, prefs, progress, cancel_event)
+        timing = time_summary(track, reason)
     valid = run_dt + timedelta(hours=lead)
     name = " ".join(str(name or "").split())[:48] or f"{lat:.3f}, {lon:.3f}"
     subtitle = f"GFS 0.25° • {run_dt:%d.%m %H} UTC +{lead} ч → {valid:%d.%m.%Y %H} UTC"
     if progress:
         progress({"stage": "map_plot", "message": "Строю карту и 12 разрезов…"})
     chart, sections = render_approach(cube, lat, lon, name, subtitle)
+    if track is not None:
+        from approach_time_render import render_time
+        time_png = render_time(cube, lat, lon, name, subtitle, track)
     source = "NOAA/NCEP GFS 0.25 NOMADS"
     data = export_csv(cube.axis, run_dt, lead, prefs, source, cube=cube)
     if progress:
         progress({"stage": "viewer", "message": "Собираю интерактивную карту и таблицу всех ячеек…"})
-    viewer = viewer_html(cube, lat, lon, name, subtitle, settings=prefs.parameters())
-    bundle = _bundle(cube, viewer, run_dt, lead, prefs, source, cancel_event)
-    return ApproachResult(_summary(cube, name, lat, lon, prefs, subtitle), chart, sections, data, bundle)
+    viewer = viewer_html(cube, lat, lon, name, subtitle, settings=prefs.parameters(), time_png=time_png, timing=timing)
+    bundle = _bundle(cube, viewer, run_dt, lead, prefs, source, cancel_event,
+                     track=track, time_png=time_png, timing=timing)
+    return ApproachResult(_summary(cube, name, lat, lon, prefs, subtitle, timing), chart, sections,
+                          data, bundle, time_png)

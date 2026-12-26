@@ -96,6 +96,25 @@ class ApproachMessengerTests(unittest.IsolatedAsyncioTestCase):
                                  ["approach.csv", "approach.zip"])
                 self.assertFalse(gateway.send_file.call_args.args[1].exists())
 
+    async def test_time_controls_and_extra_image_on_all_gateways(self):
+        self.build.return_value = ApproachResult("готово", b"map", b"sections", b"csv", b"zip", b"timed")
+        for platform in ("telegram", "max", "vk"):
+            gateway = self.gateway(platform)
+            await self.send(gateway, "/approach_settings")
+            for key, value in (("panel", "motion"), ("speed", 300), ("timed", "off"), ("timed", "on"),
+                               ("panel", "sector"), ("sector", 12)):
+                calls = gateway.edit_text if gateway.edit_text.called else gateway.send_text
+                keys = calls.call_args.kwargs["keyboard"]
+                payload = encode_callback("approach", key, value)
+                self.assertIn(payload, [b.payload for row in keys.rows for b in row])
+                await self.send(gateway, payload=payload)
+            prefs = operator_settings(platform, "42")
+            self.assertEqual((prefs.speed, prefs.timed, prefs.sector), (300, True, 12))
+            await self.send(gateway, "/approach Москва +24")
+            await self.router.approaches.wait_idle()
+            self.assertEqual(gateway.send_image.await_count, 3)
+            self.assertEqual(gateway.send_image.await_args_list[0].args[1].name, "time_section.png")
+
     async def test_direct_ambiguous_point_coords_and_settings(self):
         gateway = self.gateway("max")
         await self.send(gateway, "/approach Киров +24")
