@@ -38,9 +38,27 @@ def forecast_window(lead, radius, speed):
     return result
 
 
+CAUSES = {**HAZARDS, "cross": "боковой ветер", "head": "встречный ветер",
+          "temp": "низкая температура", "ceiling": "ВНГО", "vertical": "набор или снижение",
+          "bounds": "выход за 250–5000 м", "finish": "высота в центре",
+          "missing": "неполные данные", "limit": "не подтверждено проверкой"}
+BITS = {key: 1 << i for i, key in enumerate(CAUSES)}
+
+
 def _status(values, hazards, prefs):
     color, _, missing = classify(values, hazards, prefs)
-    return 3 if color == "green" else 2 if missing else int(color == "yellow")
+    if missing and color != "green":
+        return 2, BITS["missing"]
+    if color == "red":
+        return 0, 0
+    # Retain only causes at the governing intensity, excluding weaker flags.
+    bits = sum(BITS[key] for key, flag in hazards.items() if flag and key not in prefs.disabled)
+    for key, value in values.items():
+        if key not in prefs.disabled and value is not None and math.isfinite(value):
+            low, high = getattr(prefs, key)
+            if value < low or (color == "yellow" and value <= high):
+                bits |= BITS[key]
+    return (3 if color == "green" else 1), bits
 
 
 def _frame(columns, prefs):
@@ -54,12 +72,13 @@ def _frame(columns, prefs):
     fields["v"] = np.array([[r["v"] for r in col] for col in columns], float)
     fields["temp_c"] = np.array([[r["temp_c"] for r in col] for col in columns], float)
     fields["risk"] = np.full(shape, 2, np.uint8)
+    fields["cause"] = np.zeros(shape, np.uint32)
     for n, col in enumerate(columns):
         base = col[0]
-        fields["risk"][n, 0] = _status({"ceiling": base["ceiling_m"]}, base["hazards"], surface)
+        fields["risk"][n, 0], fields["cause"][n, 0] = _status({"ceiling": base["ceiling_m"]}, base["hazards"], surface)
         for h, row in enumerate(col[1:], 1):
             flags = {**row["hazards"], **{k: base["hazards"].get(k) for k in COLUMN}}
-            fields["risk"][n, h] = _status({"temp": row["temp_c"], "ceiling": np.inf}, flags, no_wind)
+            fields["risk"][n, h], fields["cause"][n, h] = _status({"temp": row["temp_c"], "ceiling": np.inf}, flags, no_wind)
     return fields
 
 
@@ -86,7 +105,7 @@ def _edges(lon, lat, ring, lookup):
 
 def _samples(x0, y0, x1, y1, lookup, fractions):
     course, _, distance = GEOD.inv(x0, y0, x1, y1)
-    shape = (*x0.shape, len(fractions))
+    shape = (*x0.shape, fractions.shape[-1])
     x, y, back = GEOD.fwd(*(np.broadcast_to(q[..., None], shape) for q in (x0, y0, course)),
                           distance[..., None]*fractions)
     x[..., 0], y[..., 0], x[..., -1], y[..., -1] = x0, y0, x1, y1
@@ -94,7 +113,7 @@ def _samples(x0, y0, x1, y1, lookup, fractions):
     return distance, ids, back + 180.
 
 
-def _check(fields, times, nodes, bearing, start, duration, h0, h1, prefs, final, fractions=FRACTIONS):
+def _check(fields, times, nodes, bearing, start, duration, h0, h1, prefs, final, fractions=FRACTIONS, *, causes=None):
     """Sample the sloping segment in absolute height, then convert back to AGL."""
     terrain = fields["terrain_m"][0, :, 0]
     z0 = terrain[nodes[:, 0]] + h0*250
@@ -104,10 +123,14 @@ def _check(fields, times, nodes, bearing, start, duration, h0, h1, prefs, final,
     unknown = ((nodes < 0).any(axis=1) | ~np.isfinite(terrain[nodes]).all(axis=1)
                | (start+duration > times[-1]+1e-6))
     result = np.where(unknown, 2, 3).astype(np.uint8)
+    if causes is not None:
+        causes[:] = np.where(unknown, BITS["missing"], BITS["vertical"])
     keep = np.flatnonzero(possible & ~unknown)
     if not keep.size:
         return result
     n = nodes[keep]
+    if fractions.ndim > 1:
+        fractions = fractions[keep]
     t = np.round(start[keep, None] + duration[keep, None]*fractions, 6)
     t0, t1, ft = _brackets(times, t)
     height = (z0[keep, None]+dz[keep, None]*fractions-terrain[n])/250
@@ -123,11 +146,20 @@ def _check(fields, times, nodes, bearing, start, duration, h0, h1, prefs, final,
         a, b, c, d = corners(fields[field])
         return _mix(_mix(a, b, height-low), _mix(c, d, height-low), ft)
 
-    risk = np.maximum.reduce(corners(fields["risk"])).max(axis=1)
+    risks = corners(fields["risk"])
+    risk = np.maximum.reduce(risks).max(axis=1)
+    if causes is not None:
+        masks = np.zeros(len(keep), np.uint32)
+        for values, bits in zip(risks, corners(fields["cause"])):
+            masks |= np.bitwise_or.reduce(np.where(values == risk[:, None], bits, 0), axis=1)
     at_center = np.broadcast_to(final, duration.shape)[keep]
     if np.any(at_center):
         for idx in (t0, t1):
             surface = fields["risk"][idx[:, -1], n[:, -1], 0]
+            if causes is not None:
+                mask = fields["cause"][idx[:, -1], n[:, -1], 0]
+                masks[at_center & (surface > risk)] = 0
+                masks |= np.where(at_center & (surface >= risk), mask, 0).astype(np.uint32)
             risk = np.maximum(risk, np.where(at_center, surface, 0))
     wind = wind_components_array(sample("u"), sample("v"), bearing[keep])
     for key, values in zip(("head", "cross"), wind):
@@ -135,7 +167,15 @@ def _check(fields, times, nodes, bearing, start, duration, h0, h1, prefs, final,
             continue
         lo, hi = getattr(prefs, key)
         code = np.select([~np.isfinite(values), values > hi, values >= lo], [2, 3, 1], 0)
-        risk = np.maximum(risk, code.max(axis=1))
+        maximum = code.max(axis=1)
+        if causes is not None:
+            masks[maximum > risk] = 0
+            masks[(maximum >= risk) & (maximum > 0)] |= BITS[key]
+        risk = np.maximum(risk, maximum)
+    if causes is not None:
+        masks[risk == 2] = BITS["missing"]
+        masks[outside] = BITS["bounds"]
+        causes[keep] = masks
     result[keep] = np.where(outside, 3, risk)
     return result
 
@@ -149,9 +189,10 @@ class Layer:
     moves: np.ndarray
     parent: np.ndarray | None = None
     severity: np.ndarray | None = None
+    origin: np.ndarray | None = None
 
 
-def _advance(layer, ring, edges, fields, times, prefs, corrections):
+def _advance(layer, ring, edges, fields, times, prefs, corrections, *, report=None, cap=None):
     # Vertically and laterally adjacent samples only. Never turn at radius zero.
     count = edges[0].shape[0]
     step, dh = np.meshgrid([0] if ring == 1 else [0, -1, 1], [0, -1, 1])
@@ -166,30 +207,71 @@ def _advance(layer, ring, edges, fields, times, prefs, corrections):
     angle = (src+shift) % count
     duration = edges[0][src, shift+1]*3.6/prefs.speed
     eta = layer.eta[parent]+duration
-    severity = np.empty(len(parent), np.uint8)
-    for i in range(0, len(parent), 4096):
-        sl = slice(i, i+4096)
-        key = (src[sl], shift[sl]+1)
-        severity[sl] = _check(fields, times, edges[1][key], edges[2][key], layer.eta[parent[sl]],
-                              duration[sl], layer.level[parent[sl]], h[sl], prefs, ring == 1)
+    # Share identical transitions between origins, without merging their search labels.
+    origins = layer.origin[parent] if layer.origin is not None else None
+    indices = np.arange(len(parent))
+    inverse = None
+    if origins is not None and len(parent) > 1000:
+        transition = ((src*21+layer.level[parent])*21+h)*3+shift+1
+        # Keep full time precision. Bucket times are for pruning only.
+        records = np.stack([transition, layer.eta[parent]], axis=1)
+        _, indices, inverse = np.unique(records.view("V16").ravel(), return_index=True, return_inverse=True)
+
+
+    def check(index, causes=None):
+        key = (src[index], shift[index]+1)
+        return _check(fields, times, edges[1][key], edges[2][key], layer.eta[parent[index]],
+                      duration[index], layer.level[parent[index]], h[index], prefs, ring == 1, **({} if causes is None else {"causes": causes}))
+    severity = np.empty(len(indices), np.uint8)
+    for i in range(0, len(indices), 4096):
+        severity[i:i+4096] = check(indices[i:i+4096])
+    if inverse is not None:
+        severity = severity[inverse]
+    overrides = []
     for (a0, a1, z0, z1, when), value in corrections.items():
         match = ((src == a0) & (angle == a1) & (layer.level[parent] == z0)
                  & (h == z1) & (abs(layer.eta[parent]-when) < 1e-6))
-        severity[match] = value
+        if isinstance(value, tuple):
+            value, bits = value
+            overrides.append((match, bits))
+        severity[match] = np.maximum(severity[match], value)
     yellow = layer.yellow[parent]+duration*(severity == 1)
     moves = layer.moves[parent]+abs(shift)+abs(dh.ravel()[branch])
     # Minimize time with medium signals, then time overall, then manoeuvres.
     key = (np.floor(eta/BUCKET_SECONDS).astype(int)*count+angle)*21+h
+    if origins is not None:
+        key = key*240 + origins
     good = np.flatnonzero(severity < 2)
     order = good[np.lexsort((moves[good], eta[good].round(5), yellow[good].round(5), key[good]))]
     best = order[np.unique(key[order], return_index=True)[1]]
+    if report is not None:
+        for o in np.unique(origins[severity == 2]):
+            report["gaps"].setdefault(int(o), ring)
+        failed = np.setdiff1d(np.unique(layer.origin), np.unique(origins[best]))
+        if failed.size:
+            ix = np.flatnonzero(np.isin(origins, failed))
+            masks = np.zeros(len(ix), np.uint32)
+            for i in range(0, len(ix), 4096):
+                check(ix[i:i+4096], masks[i:i+4096])
+            for match, bits in overrides:
+                masks[match[ix]] = bits
+            for o in failed:
+                report["failed"][int(o)] = (ring, masks[origins[ix] == o])
+        if cap and best.size:
+            # Bounded first pass. Any disconnected origin pruned here is retried.
+            order = np.lexsort((moves[best], eta[best].round(5), yellow[best].round(5), origins[best]))
+            best = best[order]
+            ids, first, sizes = np.unique(origins[best], return_index=True, return_counts=True)
+            report["pruned"].update(ids[sizes > cap].tolist())
+            best = best[np.arange(len(best))-np.repeat(first, sizes) < cap]
     return Layer(angle[best], h[best], eta[best], yellow[best], moves[best], parent[best],
-                 severity[best]), bool(np.any(severity == 2))
+                 severity[best], origins[best] if origins is not None else None), bool(np.any(severity == 2))
 
 
-def _trace(layers, azimuths, lat, lon, lookup, fields, times, start, prefs):
+def _trace(layers, azimuths, lat, lon, lookup, fields, times, start, prefs, j=None):
     end = layers[-1]
-    j = np.lexsort((end.moves, end.eta.round(5), end.yellow.round(5)))[0]
+    if j is None:
+        j = np.lexsort((end.moves, end.eta.round(5), end.yellow.round(5)))[0]
     trace = []
     for layer in reversed(layers):
         trace.append((layer.angle[j], layer.level[j], layer.eta[j],
@@ -222,17 +304,31 @@ def _trace(layers, azimuths, lat, lon, lookup, fields, times, start, prefs):
     return out
 
 
-def _verify(track, lookup, fields, times, prefs, corrections):
+def _verify(track, lookup, fields, times, prefs, corrections, *, causes=None):
     """Recheck the winner at <28 m spacing, including jumps between GFS nodes."""
     x, y, h = track["lon"], track["lat"], track["height"]//250
     a, eta = track["angle_index"], track["elapsed"]
     _, nodes, bearing = _samples(x[:-1], y[:-1], x[1:], y[1:], lookup, VERIFY)
+    # A small change of the nearest terrain node can move a sloping
+    # segment across an AGL boundary between regular samples. Retain
+    # the original samples and refine each discontinuity on both sides.
+    fractions = VERIFY
+    segment, left = np.nonzero(nodes[:, 1:] != nodes[:, :-1])
+    if len(segment):
+        counts = np.bincount(segment, minlength=len(nodes))
+        slot = np.arange(len(left)) - np.repeat(np.cumsum(counts)-counts, counts)
+        offsets = np.zeros((len(nodes), counts.max(), 63))
+        offsets[segment, slot] = (left[:, None]+np.arange(1, 64)/64)/(len(VERIFY)-1)
+        extra = offsets.reshape(len(nodes), -1)
+        fractions = np.column_stack([np.broadcast_to(VERIFY[:-1], (len(nodes), len(VERIFY)-1)),
+                                     extra, np.ones(len(nodes))])
+        _, nodes, bearing = _samples(x[:-1], y[:-1], x[1:], y[1:], lookup, fractions)
     status = _check(fields, times, nodes, bearing, eta[:-1], np.diff(eta), h[:-1], h[1:],
-                    prefs, track["km"][1:] == 0, VERIFY)
+                    prefs, track["km"][1:] == 0, fractions, **({} if causes is None else {"causes": causes}))
     issues = np.flatnonzero(status > track["severity"][1:])
     for i in issues:
         key = (a[i], a[i+1], h[i], h[i+1], eta[i])
-        corrections[len(x)-1-i][key] = status[i]
+        corrections[len(x)-1-i][key] = status[i] if causes is None else (status[i], causes[i])
     return int(issues.min()) if issues.size else None
 
 
@@ -240,12 +336,16 @@ def solve(geometry, snapshots, start, prefs, cancel_event=None):
     """Snapshots map seconds after start to profiles in geometry order."""
     if set(prefs.disabled).issuperset({"head", "cross", "temp", "icing", "turbulence", *COLUMN}):
         return None, "Включены только приземные критерии. Нужен хотя бы один высотный критерий."
-    times = np.array(sorted(snapshots))
-    if len(times) < 2 or times[0] != 0:
+    if len(snapshots) < 2 or min(snapshots) != 0:
         return None, "Нет двух сроков одного запуска GFS."
+    lat, lon, az, lookup, fields, times = _prepare(geometry, snapshots, prefs)
+    return _single(lat, lon, az, lookup, fields, times, start, prefs, cancel_event)
+
+
+def _prepare(geometry, snapshots, prefs):
+    times = np.array(sorted(snapshots))
     shape = (-1, prefs.radius//10+1)
     lat, lon, az = (np.array([g[k] for g in geometry]).reshape(shape) for k in ("lat", "lon", "azimuth"))
-    count = len(lat)
     positions = {(p[0]["grid_lat"], p[0]["grid_lon"]): i for i, p in enumerate(snapshots[0])}
     lookup = np.full((721, 1440), -1, dtype=np.int32)
     for idx, (y, x) in enumerate(positions):
@@ -257,6 +357,11 @@ def solve(geometry, snapshots, start, prefs, cancel_event=None):
             raise GfsProfileError("Сетки сроков GFS не совпали.")
         frames.append(_frame(cols, prefs))
     fields = {k: np.stack([frame[k] for frame in frames]) for k in frames[0]}
+    return lat, lon, az, lookup, fields, times
+
+
+def _single(lat, lon, az, lookup, fields, times, start, prefs, cancel_event):
+    count = len(lat)
     width = count//12
     axes = np.arange(12)*width + width//2
     if prefs.sector:
@@ -287,7 +392,7 @@ def solve(geometry, snapshots, start, prefs, cancel_event=None):
     return None, "Промежуточные проверки не подтвердили цепочку. Линия не построена."
 
 
-def timed_product(geometry, profiles, run_dt, lead, prefs, progress, cancel_event):
+def timed_product(geometry, profiles, run_dt, lead, prefs, progress, cancel_event, *, matrix=False):
     """A missing future field must not be replaced by a frozen forecast."""
     start = run_dt + timedelta(hours=lead)
     run = GfsRun(run_dt.strftime("%Y%m%d"), run_dt.strftime("%H"))
@@ -310,6 +415,9 @@ def timed_product(geometry, profiles, run_dt, lead, prefs, progress, cancel_even
         return None, "Недостаточно сроков одного запуска до центра. Показаны статические срезы."
     if progress:
         progress({"stage": "map_done", "message": "Проверяю смену секторов и высоты по времени UTC…"})
+    if matrix:
+        from approach_matrix import solve_matrix
+        return solve_matrix(geometry, snapshots, start, prefs, cancel_event, progress), ""
     return solve(geometry, snapshots, start, prefs, cancel_event)
 
 

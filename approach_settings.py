@@ -150,9 +150,10 @@ def settings_text(platform, user_id, argument="") -> str:
     lines = ["🧭 Направления подлёта" + (" • сохранено" if argument.strip() else ""),
              f"Радиус {prefs.radius} км • карта {prefs.height} м над землёй",
              "Срез карты • height=10 или 250…5000 с шагом 250 м",
-             f"⏱ Связность во времени • timed={'on' if prefs.timed else 'off'}",
+             f"⏱ Все 12 секторов × 20 высот входа • timed={'on' if prefs.timed else 'off'}",
              f"Путевая speed={prefs.speed} км/ч • набор climb={prefs.climb:g} и снижение descent={prefs.descent:g} м/с",
-             f"Вход по оси sector={prefs.sector} • высоты start={prefs.start} и finish={prefs.finish} м над землёй",
+             f"Открыть в HTML • сектор sector={prefs.sector}, вход start={prefs.start} м",
+             f"Высота у центра для всей матрицы • finish={prefs.finish} м над землёй",
              "0 в секторе и высотах — автоматический выбор. Выбранный срок задаёт время входа.",
              "🟡 Диапазоны с границами включительно"]
     for key, (label, unit, _, _) in LIMITS.items():

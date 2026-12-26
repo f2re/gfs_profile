@@ -1,4 +1,5 @@
 import base64
+from datetime import datetime, timezone
 import json
 from types import SimpleNamespace
 import unittest
@@ -82,3 +83,39 @@ class ApproachViewerTests(unittest.TestCase):
         self.cube.weather["cloud_pct"] = cloud[..., 0]
         with self.assertRaisesRegex(ValueError, "cloud_pct"):
             viewer_html(self.cube, 55, 37, "Тест", "GFS")
+
+    @patch("approach_viewer._background", return_value=("AAAA", False))
+    def test_time_matrix_retains_unknowns_and_replaces_static_time_png(self, _background):
+        profile = np.zeros((6, 20))
+        profile[0, :3] = [np.nan, 1, 0]
+        track = dict(start=datetime(2026, 12, 26, 23, 50, tzinfo=timezone.utc),
+                     speed=150, climb=1.5, descent=2, height=[500]*6, km=np.arange(50, -1, -10),
+                     azimuth=[2]*6, sector=[1]*6, severity=[0, 0, 1, 1, 0, 0],
+                     elapsed=np.arange(6)*240, cloud_pct=profile*76.12,
+                     icing=profile, turbulence=profile, ceiling_m=[np.nan, np.inf, 0, 200, 500, 650])
+        rows = [dict(sector=s, height=z, status="blocked", km=0, reason="обледенение",
+                     track=None, selected=z == 500, focus=False, code="icing")
+                for s in range(1, 13) for z in range(250, 5001, 250)]
+        rows[1].update(track=track, status="yellow", focus=True, reason="", km=None)
+        rows[-1].update(reason="</script><script>alert(1)</script>", status="unknown", km=None)
+        png = b"do not duplicate"
+        page = viewer_html(self.cube, 55, 37, "Тест", "GFS", rows=rows, time_png=png).decode()
+        self.assertEqual(page.count("</script>"), 1)
+        self.assertEqual(page.count("url(data:image/png;base64,AAAA)"), 1)
+        self.assertNotIn(base64.b64encode(png).decode(), page)
+        self.assertLess(page.index('id="time-grid"'), page.index('id="layers"'))
+        data = json.loads(page.split("const data=", 1)[1].split(";\n", 1)[0])["rows"]
+        self.assertEqual(len(data), 240)
+        self.assertEqual(data[0]["km"], 0)
+        self.assertIsNone(data[-1]["km"])
+        self.assertEqual(data[-1]["reason"], rows[-1]["reason"])
+        packed = data[1]["track"]
+        self.assertEqual(packed["start"], int(track["start"].timestamp())*1000)
+        self.assertEqual(base64.b64decode(packed["cloud"])[:3], bytes([255, 76, 0]))
+        self.assertEqual(base64.b64decode(packed["flags"])[:3], bytes([10, 5, 0]))
+        np.testing.assert_array_equal(np.frombuffer(base64.b64decode(packed["base"]), "<f4"),
+                                      track["ceiling_m"])
+
+        old_page = viewer_html(self.cube, 55, 37, "Тест", "GFS", time_png=png).decode()
+        self.assertIn(base64.b64encode(png).decode(), old_page)
+        self.assertNotIn('id="time-grid"', old_page)

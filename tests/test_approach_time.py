@@ -125,7 +125,8 @@ class TimeTests(unittest.TestCase):
         with patch("approach_time._check", side_effect=verify):
             result, _ = self.solve()
         self.assertIsNotNone(result)
-        self.assertEqual(calls, [513, 513])
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(all(n >= 513 for n in calls))
 
     def test_missing_forecast_and_cancel_do_not_create_frozen_line(self):
         with patch("approach_time.fetch_approach", side_effect=GfsProfileError("no")) as get:

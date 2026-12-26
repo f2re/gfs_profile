@@ -45,7 +45,7 @@ async def show_settings(event: NormalizedEvent, gateway: MessengerGateway, argum
     speeds = [UiButton(f"{v} км/ч", "callback", encode_callback("approach", "speed", v))
               for v in SPEEDS]
     timed = [UiButton(label, "callback", encode_callback("approach", "timed", value))
-             for label, value in (("⏱ По времени", "on"), ("Только срезы", "off"))]
+             for label, value in (("⏱ Все 12 секторов", "on"), ("Только срезы", "off"))]
     back = (UiButton("🕒 К выбору срока", "callback", encode_callback("approach", "leadpage", f"{point_token}.0"))
             if point_token else UiButton("🧭 Направления подлёта", "callback", OPEN))
     def button(label, page):
@@ -166,11 +166,21 @@ class ApproachJobs:
                 return
             job.text = header + "Отправляю карту, разрезы и таблицы…"
             with TemporaryDirectory(prefix="gfs-approach-") as folder:
-                for name, data, caption in (
-                    ("time_section.png", result.time_png, "⏱ По времени • облачность, обледенение, болтанка и ВНГО • не для навигации"),
-                    ("approach.png", result.map_png, "🧭 Подлёт · 🟢 сильный сигнал · 🟡 средний · 🔴 без срабатываний"),
-                    ("approach_sections.png", result.sections_png, "Разрезы по азимутам · высота над землёй"),
-                    ("approach.csv", result.csv_bytes, "CSV · оси, доли цветов в секторах и связность"),
+                if result.matrix_png:
+                    media = (
+                        ("matrix.png", result.matrix_png, "Высоты входа • рамка связывает ячейку с разрезом сектора"),
+                        ("overview.png", result.overview_png, "12 направлений • фон на старте, линии с учётом времени"),
+                        ("comparison.png", result.comparison_png, "Разрезы по времени • облачность, обледенение, болтанка, ВНГО"),
+                        ("matrix.csv", result.matrix_csv, "240 оценок • причины, удаление и время UTC"),
+                    )
+                else:
+                    media = (
+                        ("time_section.png", result.time_png, "⏱ По времени • не для навигации"),
+                        ("approach.png", result.map_png, "🧭 Подлёт · 🟢 сильный сигнал · 🟡 средний · 🔴 без срабатываний"),
+                        ("approach_sections.png", result.sections_png, "Разрезы по азимутам · высота над землёй"),
+                        ("approach.csv", result.csv_bytes, "CSV · оси, доли цветов в секторах и связность"),
+                    )
+                for name, data, caption in (*media,
                     ("approach.zip", result.bundle, "Карта по высотам и все ячейки · распакуйте ZIP и откройте approach.html"),
                 ):
                     if job.cancel.is_set():

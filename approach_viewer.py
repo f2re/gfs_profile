@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from base64 import b64encode
+from datetime import timezone
 import json
 from html import escape
 
@@ -56,7 +57,40 @@ def _weather(cube):
     return packed
 
 
-def viewer_html(cube, lat, lon, name, subtitle, *, settings="", time_png=b"", timing="") -> bytes:
+def _track(track):
+    """Only include the sampled section used by the offline viewer."""
+    if track is None:
+        return None
+    start = track["start"]
+    if start.tzinfo is None:
+        start = start.replace(tzinfo=timezone.utc)
+    result = dict(start=int(start.timestamp()*1000))
+    for key in ("speed", "climb", "descent"):
+        result[key] = float(track[key])
+    for key in ("height", "km", "sector", "severity"):
+        result[key] = np.asarray(track[key], dtype=int).tolist()
+    for key in ("azimuth", "elapsed"):
+        result[key] = np.asarray(track[key], dtype=float).round(4).tolist()
+    # Whole percentages for display. Each diagnostic uses two bits (no, yes, missing).
+    cloud = np.asarray(track["cloud_pct"], dtype=float)
+    result["cloud"] = _pack(np.where(np.isfinite(cloud), np.rint(cloud), 255))
+    flags = np.zeros_like(cloud, dtype="u1")
+    for key, shift in (("icing", 0), ("turbulence", 2)):
+        values = np.asarray(track[key], dtype=float)
+        flags |= np.where(np.isin(values, (0, 1)), values, 2).astype("u1") << shift
+    result["flags"] = _pack(flags)
+    result["base"] = _pack(track["ceiling_m"], "<f4")
+    return result
+
+
+def _time_rows(rows):
+    return [dict(sector=int(r["sector"]), height=int(r["height"]), status=r["status"],
+                 code=r["code"], reason=r["reason"], selected=bool(r["selected"]),
+                 focus=bool(r["focus"]), km=None if r["km"] is None else int(r["km"]),
+                 track=_track(r["track"])) for r in rows]
+
+
+def viewer_html(cube, lat, lon, name, subtitle, *, settings="", time_png=b"", timing="", rows=None) -> bytes:
     """No external URLs, remote scripts, model requests or browser storage."""
     radius = int(cube.radii[-1])
     image, layers = _background(lat, lon, radius)
@@ -72,16 +106,23 @@ def viewer_html(cube, lat, lon, name, subtitle, *, settings="", time_png=b"", ti
         reasons=_pack(cube.reason_bits, "<u2"), u=_meteorology(cube.u),
         v=_meteorology(cube.v), temp=_meteorology(cube.temp_c), weather=_weather(cube),
     )
+    if rows:
+        data["rows"] = _time_rows(rows)
+        data["timing"] = timing
     # HTML parses script end tags even inside a JS string. Treat all labels as plain text.
     payload = json.dumps(data, allow_nan=False, separators=(",", ":")).replace("<", r"\u003c")
     panel = ""
-    if time_png:
+    if rows:
+        panel = _TIME_PANEL
+    elif time_png:
         panel = ('<details><summary>По времени · открыть карту и вертикальный разрез</summary>'
                  f'<p>{escape(timing)}</p><img alt="Связность с изменением высоты" '
                  f'src="data:image/png;base64,{b64encode(time_png).decode("ascii")}"></details>')
     elif timing:
         panel = f'<p class="note">{escape(timing)}</p>'
     return (_PAGE.replace("@background@", image).replace("@timing@", panel)
+            .replace("@timed_css@", _TIME_CSS if rows else "")
+            .replace("@timed_js@", _TIME_JS if rows else "")
             .replace("@cube@", payload).encode("utf-8"))
 
 
@@ -101,7 +142,7 @@ i{display:inline-block;width:13px;height:13px;border-radius:3px;margin-right:5px
 main{display:grid;grid-template-columns:1.03fr 1fr;gap:16px;align-items:start}
 article{background:white;border:1px solid #dbe3e6;border-radius:14px;min-width:0;padding:16px 18px}
 canvas{width:100%;display:block;cursor:crosshair;touch-action:manipulation}
-#map{background:url(data:image/png;base64,@background@) center/cover;margin:10px auto;border-radius:8px}
+#map,#time-map{background:url(data:image/png;base64,@background@) center/cover;margin:10px auto;border-radius:8px}
 select,button{font:inherit;font-weight:600;border:1px solid #cad6de;border-radius:7px;background:white;color:inherit;cursor:pointer;padding:6px 9px;min-height:36px}
 #dirs{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px;margin:10px 0}
 #dirs button{font-size:12px;padding:3px 0 7px;line-height:1.4;position:relative;overflow:hidden}
@@ -133,6 +174,7 @@ label{font-weight:600;font-size:14px}#share{margin:4px 0 14px;font-size:13px}
 #angle{margin:5px 0}#trace:disabled+span{color:#7c8b94}
 @media(max-width:850px){main{grid-template-columns:1fr}body{padding:12px}article{padding:12px}
 nav{display:grid;grid-template-columns:repeat(2,1fr)}nav button{padding:4px}section{gap:6px 12px}#details b,#aloft b,#surface b{font-size:16px}h2{font-size:17px}#share{justify-content:flex-start}}
+@timed_css@
 </style></head>
 <body>
 <header><div><h1 id="place"></h1><p id="centre"></p></div><b id="time"></b></header>
@@ -487,4 +529,267 @@ map.onclick=e=>{
  show()
 };
 chooseLayer('rank');show()
+@timed_js@
 </script></body></html>"""
+
+
+_TIME_CSS = r"""
+#timed{margin:12px 0 22px}
+#timed>div.row{margin-bottom:10px}
+#timed .time-grid{display:grid;grid-template-columns:43% 1fr;gap:14px;align-items:start}
+#timed #time-grid{display:grid;grid-template-columns:38px repeat(12,minmax(0,1fr));gap:3px;
+ align-items:center;text-align:center;font-size:12px;font-variant-numeric:tabular-nums}
+#time-grid button{border:0;border-radius:4px;padding:0;min-height:25px;line-height:1}
+#time-grid button[aria-pressed=true],#time-grid button:hover{box-shadow:inset 0 0 0 2px #fff,0 0 0 2px #112f44;z-index:1}
+#time-grid small{display:block;font-size:11px;letter-spacing:-.05em}
+#time-grid .active{color:#12577a;text-decoration:underline;text-underline-offset:2px}
+#time-key,#wx-key{gap:3px 12px;padding:8px 0 0;font-size:12px}
+#time-grid+#time-key{display:grid;grid-template-columns:repeat(2,1fr)}
+#time-summary{font-weight:650;font-size:15px;border-left:6px solid;background:#f1f5f6;padding:8px 10px;border-radius:6px;margin:7px 0}
+#time-readout{display:grid;grid-template-columns:45% 1fr;align-items:center;gap:16px}
+#time-map{cursor:default}
+#time-facts{line-height:1.5;font-size:14px}
+#time-facts small{display:block;margin-top:5px}
+#time-section{margin:6px 0 3px}
+#time-cursor{font-size:14px;font-weight:650;margin:5px 0}
+#time-profile{border-top:1px solid #dce4e8;padding-top:10px}
+#time-profile .hint,#timed article>.hint{margin-top:6px}
+#time-help{white-space:pre-line}
+#timed a{font-size:13px;color:#246785}
+#still{margin-bottom:10px}
+#wx-key i{width:18px}
+#wx-key .clouds{background:linear-gradient(to right,#f4f9fc,#365d7e);width:48px}
+#wx-key .ice{background:repeating-linear-gradient(135deg,#713e9e 0 2px,#fff 2px 5px)}
+#wx-key .turb{background:repeating-linear-gradient(45deg,#b47d00 0 2px,#fff 2px 5px)}
+#wx-key .base{background:linear-gradient(#fff 35%,#b34816 35% 65%,#fff 65%)}
+#wx-key .gap{background:radial-gradient(#506779 1px,white 1px) 0 0/5px 5px}
+@media(max-width:1080px){
+ #timed .time-grid{grid-template-columns:45% 1fr;gap:10px}
+ #timed article{padding:10px}
+ #timed #time-grid{gap:2px}
+ #time-grid small{font-size:10px}
+ #time-readout{gap:9px}
+ #time-facts,#time-facts small{font-size:12px}
+}
+@media(max-width:850px){#timed .time-grid{grid-template-columns:1fr}#time-readout{grid-template-columns:46% 1fr}}
+@media(max-width:480px){
+ #timed #time-grid{grid-template-columns:31px repeat(12,minmax(0,1fr));font-size:11px}
+ #time-grid small{font-size:9px}
+ #time-grid button{min-height:23px}
+ #time-readout{display:block}
+ #time-map{max-width:290px;margin-bottom:4px}
+ #time-facts{display:grid;grid-template-columns:1fr 1fr;gap:4px 10px;font-size:13px}
+ #time-key{font-size:11px}
+}
+"""
+
+
+_TIME_PANEL = """
+<div id="timed">
+<div class="row"><h2>Связность с учётом времени</h2><a href="#still">К срезу на старте ↓</a></div>
+<div class="time-grid">
+<article>
+<div class="row"><b>Начальная высота, м</b><small>№ сектора · азимут</small></div>
+<div id="time-grid" aria-label="Сектор и начальная высота над землёй"></div>
+<section id="time-key"></section>
+<p class="hint">Выберите ячейку. Точка отмечает результат сравнения высот внутри сектора. Рамка показывает ваш выбор.</p>
+</article>
+<article id="time-card">
+<div class="row"><h2 id="time-heading"></h2><a href="#timed">К матрице ↑</a></div>
+<p id="time-summary" aria-live="polite"></p>
+<div id="time-readout">
+<canvas id="time-map" width="850" height="850" aria-label="Карта выбранного сектора"></canvas>
+<div id="time-facts"></div>
+</div>
+<div id="time-profile">
+<div class="row"><b>Разрез по времени · UTC</b><small>Высота над землёй, м</small></div>
+<canvas id="time-section" width="1200" height="510" aria-label="Модельная цепочка и погодные явления по времени"></canvas>
+<div class="row"><label for="time-step" id="time-distance"></label><input type="range" min="0" id="time-step"></div>
+<p id="time-cursor"></p><p id="time-values" class="hint"></p>
+<section id="wx-key">
+<span><i class="clouds"></i>Облачность 0–100%</span>
+<span><i class="ice"></i>Обледенение</span>
+<span><i class="turb"></i>Болтанка</span>
+<span><i class="base"></i>ВНГО до 5 км</span>
+<span><i class="gap"></i>Пропуски</span><span>× ВНГО неизвестна</span>
+</section>
+<p class="hint">По двум соседним срокам модели взята меньшая ВНГО. Штриховка означает сигнал хотя бы в одном сроке. Жёлтый отрезок линии означает средний сигнал.</p>
+</div>
+<p class="hint">Проверка связности ячеек модели GFS. Линия не предназначена для навигации и не подтверждает возможность полёта.</p>
+</article>
+</div>
+<p class="hint" id="time-help"></p>
+</div>
+<h2 id="still">Срез на момент старта</h2>
+"""
+
+
+_TIME_JS = r"""
+{
+const statuses={
+ clear:['Без срабатываний','#246785'],yellow:['Средний сигнал','#EEC05A'],
+ blocked:['Разрыв по сетке','#864166'],unknown:['Нет оценки','#A2AFBC']
+};
+const matrix=el('time-grid'),slider=el('time-step'),chart=el('time-section');
+const cells=new Map(), columns=[],levels=[];
+const rows=data.rows,byKey=new Map(rows.map(r=>[r.sector*10000+r.height,r]));
+const label=r=>'Сектор № '+num(r.sector-1)+' · '+az(r.sector-1)+' · '+r.height+' м';
+const clock=(t,j,date=false)=>{
+ const iso=new Date(t.start+t.elapsed[j]*1000).toISOString();
+ return date?iso.slice(8,10)+'.'+iso.slice(5,7)+' '+iso.slice(11,19):iso.slice(11,16)
+};
+const interval=r=>r.km===null?'':(r.status==='yellow'?'Первый жёлтый участок':'Участок')+
+   ' · '+Math.min(radius,r.km+10)+' → '+r.km+' км от центра';
+let active,t,cloud,flags,base,q;
+el('time-help').textContent=data.timing||'';
+for(const [name,color] of Object.values(statuses))swatch(el('time-key'),name,color);
+matrix.append('м');
+for(let s=0;s<12;s++){
+ const head=document.createElement('b'),a=document.createElement('small');
+ head.textContent=num(s);a.textContent=az(s);head.append(a);matrix.append(head);columns.push(head)
+}
+for(let k=20;k>0;k--){
+ const head=document.createElement('b');head.textContent=k*250;levels[k]=head;matrix.append(head);
+ for(let s=1;s<=12;s++){
+  const r=byKey.get(s*10000+k*250);
+  if(!r){matrix.append(document.createElement('span'));continue}
+  const b=document.createElement('button'),[status,color]=statuses[r.status];
+  b.style.background=color;b.style.color=['clear','blocked'].includes(r.status)?'white':ink;
+  b.title=[label(r),status,r.reason,interval(r)].filter(Boolean).join(' · ');
+  b.setAttribute('aria-label',b.title);b.setAttribute('aria-pressed','false');
+  if(r.selected)b.textContent='●';
+  b.onclick=()=>{select(r);if(matchMedia('(max-width:850px)').matches)el('time-card').scrollIntoView({block:'start'})};
+  matrix.append(b);cells.set(r,b)
+ }
+}
+function select(r){
+ if(active){
+  cells.get(active).setAttribute('aria-pressed','false');
+  columns[active.sector-1].className=levels[active.height/250].className=''
+ }
+ active=r;t=r.track;cells.get(r).setAttribute('aria-pressed','true');
+ columns[r.sector-1].className=levels[r.height/250].className='active';
+ const [status,color]=statuses[r.status],info=el('time-facts');
+ el('time-heading').textContent=label(r);
+ el('time-summary').textContent=[t?'Есть связь до центра · '+status.toLowerCase():status,
+   r.reason,interval(r)].filter(Boolean).join(' · ');
+ el('time-summary').style.borderColor=color;
+ el('time-profile').hidden=!t;info.replaceChildren();
+ if(!t){
+  metric(info,'Начальный сектор',num(r.sector-1)+' · '+az(r.sector-1));
+  metric(info,'Высота на старте',r.height+' м над землёй');
+  const p=document.createElement('p');p.className='hint';
+  p.textContent='На карте выделен начальный сектор.'+(r.km===null?'':' Кольцо отмечает ближнюю границу участка по удалению. Азимут явления не определён.');
+  info.append(p);miniMap();return
+ }
+ const last=t.km.length-1;
+ cloud=bytes(t.cloud);flags=bytes(t.flags);base=words(t.base);
+ metric(info,'Старт → центр · UTC',clock(t,0,true).replace(' ',' ')+' → '+clock(t,last,true).replace(' ',' '));
+ metric(info,'Высота на старте → в центре',t.height[0]+' → '+t.height[last]+' м');
+ metric(info,'Скорость · набор / снижение',t.speed+' км/ч · '+String(t.climb).replace('.',',')+' / '+String(t.descent).replace('.',',')+' м/с');
+ metric(info,'Участки со средним сигналом',t.severity.slice(1).filter(Boolean).length+' из '+last);
+ slider.max=last;slider.value=r.km===null?0:Math.max(0,t.km.indexOf(r.km));inspect()
+}
+function traceLine(c,xy,scale){
+ c.lineJoin='round';c.lineCap='round';
+ for(const [size,color] of [[13,'white'],[8,ink],[4,'#FBC13D']]){
+  c.lineWidth=size*scale;c.strokeStyle=color;c.beginPath();
+  xy.forEach(([x,y],j)=>{if(!j||size===4&&!t.severity[j])c.moveTo(x,y);else c.lineTo(x,y)});
+  c.stroke()
+ }
+ const [x,y]=xy[q];c.beginPath();c.arc(x,y,10*scale,0,tau);c.fillStyle=ink;c.fill();
+ c.strokeStyle='white';c.lineWidth=3*scale;c.stroke()
+}
+function miniMap(){
+ const c=el('time-map').getContext('2d'),r=425/1.26,angle=deg=>deg*tau/360-Math.PI/2;
+ const xy=(deg,km)=>[Math.cos(angle(deg))*r*km/radius,Math.sin(angle(deg))*r*km/radius];
+ c.clearRect(0,0,850,850);c.save();c.translate(425,425);c.textAlign='center';c.textBaseline='middle';
+ for(let k=step;k<radius;k+=step){
+  c.beginPath();c.arc(0,0,r*k/radius,0,tau);c.setLineDash([5,6]);c.strokeStyle='#43677888';c.lineWidth=2;c.stroke()
+ }
+ c.setLineDash([]);
+ for(let j=1;j<=12;j++){
+  const i=(active.sector-1+j)%12,selected=j===12;
+  c.beginPath();c.moveTo(0,0);c.arc(0,0,r,angle(i*30-15),angle(i*30+15));c.closePath();
+  if(selected){c.fillStyle=statuses[active.status][1]+'48';c.fill()}
+  c.strokeStyle=selected?ink:'#536F8577';c.lineWidth=selected?4:1.5;c.stroke();
+  const [x,y]=xy(i*30,radius*1.137);
+  c.beginPath();c.arc(x,y,31,0,tau);c.fillStyle=selected?ink:'#ffffffec';c.fill();
+  c.fillStyle=selected?'white':ink;c.font='bold 31px system-ui';c.fillText(num(i),x,y)
+ }
+ if(t)traceLine(c,t.km.map((km,j)=>xy(t.azimuth[j],km)),1.55);
+ else if(active.km!==null){
+  c.beginPath();c.arc(0,0,Math.max(6,r*active.km/radius),0,tau);
+  c.strokeStyle=statuses[active.status][1];c.lineWidth=6;c.stroke()
+ }
+ c.restore()
+}
+function crossTime(){
+ const c=chart.getContext('2d'),last=t.km.length-1,x=j=>116+1020*t.elapsed[j]/t.elapsed[last];
+ const y=h=>397-334*h/5000,edge=j=>j<=0?x(0):j>last?x(last):(x(j-1)+x(j))/2;
+ c.clearRect(0,0,1200,510);c.font=chart.clientWidth<450?'37px system-ui':'30px system-ui';c.textBaseline='middle';
+ for(let j=0;j<=last;j++){
+  const a=edge(j),w=edge(j+1)-a;
+  for(let k=0;k<20;k++){
+   const z=(k+1)*250,top=y(z+125),h=y(z-125)-top,i=j*20+k,f=flags[i];
+   const v=cloud[i]/100;
+   c.fillStyle=cloud[i]===255?'#E7E9ED':'rgb('+(244-190*v)+','+(249-156*v)+','+(252-126*v)+')';
+   c.fillRect(a,top,w+.5,h+.5);
+   for(const sign of [-1,1]){
+    if((sign<0?f&3:f>>2)!==1)continue;
+    c.save();c.beginPath();c.rect(a,top,w,h);c.clip();
+    c.strokeStyle=sign<0?'#6B389E':'#AD7100';c.lineWidth=3;c.beginPath();
+    for(let l=-h;l<w+h;l+=11){c.moveTo(a+l,top);c.lineTo(a+l+sign*h,top+h)}
+    c.stroke();c.restore()
+   }
+   if(cloud[i]===255||f&10){c.fillStyle='#506779';c.fillRect(a+w/2-2,top+h/2-2,4,4)}
+  }
+  const b=base.getFloat32(4*j,true);
+  if(b>=0&&b<=5000){
+   c.fillStyle='white';c.fillRect(a,y(b)-5,w,10);
+   c.fillStyle='#B34816';c.fillRect(a,y(b)-3,w,6)
+  }else if(Number.isNaN(b)){c.fillStyle=ink;c.textAlign='center';c.fillText('×',a+w/2,385)}
+ }
+ c.fillStyle=ink;c.textAlign='right';
+ for(let h=0;h<=5000;h+=1000){
+  c.fillText(h,98,y(h));c.fillStyle='#18354a35';c.fillRect(x(0),y(h),1020,2);c.fillStyle=ink
+ }
+ c.textAlign='center';let prev=-Infinity;
+ const count=chart.clientWidth<450?3:5;
+ for(let j=0;j<count;j++){
+  const i=Math.round(last*j/(count-1)),p=x(i);
+  if(j!==count-1&&(p-prev<128||x(last)-p<128))continue;
+  prev=p;c.fillStyle=ink;c.fillText(clock(t,i),p,24);c.fillText(t.km[i],p,480)
+ }
+ c.textAlign='right';c.fillText('км',62,480);c.fillText('№',93,428);
+ let start=0,group=0;
+ for(let j=1;j<=last;j++){
+  if(j<last&&t.sector[j]===t.sector[start])continue;
+  const a=edge(start),width=edge(j===last?last+1:j)-a;
+  c.fillStyle=group++%2?'#54788C':'#244C66';c.fillRect(a,408,width,40);
+  c.textAlign='center';c.fillStyle='white';if(width>39)c.fillText(num(t.sector[start]-1),a+width/2,428);
+  start=j
+ }
+ c.fillStyle='#12374d90';c.fillRect(x(q)-2,54,4,346);
+ traceLine(c,t.height.map((h,j)=>[x(j),y(h)]),1.1)
+}
+function inspect(){
+ q=+slider.value;
+ const i=q*20+t.height[q]/250-1,b=base.getFloat32(q*4,true),f=flags[i];
+ const signal=v=>v===1?'есть':v===0?'нет':'нет данных';
+ const position=t.km[q]?'№ '+num(t.sector[q]-1)+' · '+fmt(t.azimuth[q])+'°':'Центр';
+ el('time-distance').textContent=t.km[q]+' км до центра';
+ el('time-cursor').textContent=clock(t,q,true)+' UTC · '+position+' · '+t.height[q]+' м';
+ el('time-values').textContent='Облачность '+(cloud[i]===255?'—':cloud[i]+'%')+
+   ' · обледенение '+signal(f&3)+' · болтанка '+signal(f>>2)+' · ВНГО '+(b===Infinity?'нет потолка':measure(b,0,' м'));
+ miniMap();crossTime()
+}
+slider.oninput=inspect;
+chart.onclick=e=>{
+ const elapsed=(1200*e.offsetX/chart.clientWidth-116)/1020*t.elapsed[t.elapsed.length-1];
+ slider.value=t.elapsed.reduce((best,v,i)=>Math.abs(v-elapsed)<Math.abs(t.elapsed[best]-elapsed)?i:best,0);
+ inspect()
+};
+select(rows.find(r=>r.focus)||rows.find(r=>r.track)||rows[0])
+}
+"""

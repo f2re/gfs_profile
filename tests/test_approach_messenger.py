@@ -96,6 +96,18 @@ class ApproachMessengerTests(unittest.IsolatedAsyncioTestCase):
                                  ["approach.csv", "approach.zip"])
                 self.assertFalse(gateway.send_file.call_args.args[1].exists())
 
+    async def test_comparison_sends_three_images_matrix_and_bundle(self):
+        self.build.return_value = ApproachResult("240", b"static", b"cuts", b"axis", b"zip", b"timed",
+                                                 b"matrix", b"compare", b"overview", b"csv")
+        for platform in ("telegram", "max", "vk"):
+            gateway = self.gateway(platform)
+            await self.send(gateway, "/approach Москва +24")
+            await self.router.approaches.wait_idle()
+            self.assertEqual([c.args[1].name for c in gateway.send_image.await_args_list],
+                             ["matrix.png", "overview.png", "comparison.png"])
+            self.assertEqual([c.kwargs["filename"] for c in gateway.send_file.await_args_list],
+                             ["matrix.csv", "approach.zip"])
+
     async def test_time_controls_and_extra_image_on_all_gateways(self):
         self.build.return_value = ApproachResult("готово", b"map", b"sections", b"csv", b"zip", b"timed")
         for platform in ("telegram", "max", "vk"):
