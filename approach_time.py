@@ -12,13 +12,12 @@ import numpy as np
 from approach_data import HEIGHTS, fetch_approach
 from approach_product import GEOD, classify, wind_components_array
 from approach_sectors import COLUMN, subdivisions, weather_fields
-from approach_settings import HAZARDS
+from approach_settings import HAZARDS, SURFACE_ONLY
 from gfs_core import GfsProfileError, GfsRun, canonical_leads
 
 # One representative per node and ETA bucket. All checks use the actual ETA.
 BUCKET_SECONDS = 180
 FRACTIONS = np.linspace(0., 1., 17)
-SURFACE = ("ceiling", "fog", "mist", "blizzard")
 VERIFY = np.linspace(0., 1., 513)
 LEVELS = np.array(HEIGHTS[1:])
 
@@ -38,8 +37,8 @@ def forecast_window(lead, radius, speed):
     return result
 
 
-CAUSES = {**HAZARDS, "cross": "боковой ветер", "head": "встречный ветер",
-          "temp": "низкая температура", "ceiling": "ВНГО", "vertical": "набор или снижение",
+CAUSES = {**{k: v for k, v in HAZARDS.items() if k not in SURFACE_ONLY}, "cross": "боковой ветер", "head": "встречный ветер",
+          "temp": "низкая температура", "vertical": "набор или снижение",
           "bounds": "выход за 250–5000 м", "finish": "высота в центре",
           "missing": "неполные данные", "limit": "не подтверждено проверкой"}
 BITS = {key: 1 << i for i, key in enumerate(CAUSES)}
@@ -63,11 +62,15 @@ def _status(values, hazards, prefs):
 
 def _frame(columns, prefs):
     """Discrete hazards and temperature at one valid time, on the 20 levels."""
-    no_wind = replace(prefs, disabled=tuple(set(prefs.disabled) | {"head", "cross"}))
-    surface = replace(prefs, disabled=tuple(set(prefs.disabled) | (set(HAZARDS) - set(SURFACE))
-                                            | {"head", "cross", "temp"}))
+    # Wind is projected on each edge. The surface stays in weather_fields for
+    # display and export, never in the severity of a 250–5000 m segment.
+    aloft = prefs.aloft()
+    no_wind = replace(aloft, disabled=tuple(set(aloft.disabled) | {"head", "cross"}))
     shape = (len(columns), len(HEIGHTS))
     fields = weather_fields(columns, shape)
+    fields["turbulence_score"] = np.array([[r.get("turbulence_score") for r in col] for col in columns], float)
+    for key in ("thunder_score", "conv_cloud_pct", "freezing_rain"):
+        fields[key] = np.broadcast_to(np.array([col[0].get(key) for col in columns], float)[:, None], shape)
     fields["u"] = np.array([[r["u"] for r in col] for col in columns], float)
     fields["v"] = np.array([[r["v"] for r in col] for col in columns], float)
     fields["temp_c"] = np.array([[r["temp_c"] for r in col] for col in columns], float)
@@ -75,10 +78,9 @@ def _frame(columns, prefs):
     fields["cause"] = np.zeros(shape, np.uint32)
     for n, col in enumerate(columns):
         base = col[0]
-        fields["risk"][n, 0], fields["cause"][n, 0] = _status({"ceiling": base["ceiling_m"]}, base["hazards"], surface)
         for h, row in enumerate(col[1:], 1):
             flags = {**row["hazards"], **{k: base["hazards"].get(k) for k in COLUMN}}
-            fields["risk"][n, h], fields["cause"][n, h] = _status({"temp": row["temp_c"], "ceiling": np.inf}, flags, no_wind)
+            fields["risk"][n, h], fields["cause"][n, h] = _status({"temp": row["temp_c"]}, flags, no_wind)
     return fields
 
 
@@ -113,7 +115,8 @@ def _samples(x0, y0, x1, y1, lookup, fractions):
     return distance, ids, back + 180.
 
 
-def _check(fields, times, nodes, bearing, start, duration, h0, h1, prefs, final, fractions=FRACTIONS, *, causes=None):
+def _check(fields, times, nodes, bearing, start, duration, h0, h1, prefs, fractions=FRACTIONS, *,
+           causes=None, evidence=None):
     """Sample the sloping segment in absolute height, then convert back to AGL."""
     terrain = fields["terrain_m"][0, :, 0]
     z0 = terrain[nodes[:, 0]] + h0*250
@@ -126,6 +129,9 @@ def _check(fields, times, nodes, bearing, start, duration, h0, h1, prefs, final,
     if causes is not None:
         causes[:] = np.where(unknown, BITS["missing"], BITS["vertical"])
     keep = np.flatnonzero(possible & ~unknown)
+    if evidence is not None:
+        for i in np.flatnonzero(~possible & ~unknown):
+            evidence[i]["vertical"] = dict(value=float(dz[i]/duration[i]), height=int(h0[i]*250))
     if not keep.size:
         return result
     n = nodes[keep]
@@ -135,6 +141,12 @@ def _check(fields, times, nodes, bearing, start, duration, h0, h1, prefs, final,
     t0, t1, ft = _brackets(times, t)
     height = (z0[keep, None]+dz[keep, None]*fractions-terrain[n])/250
     outside = (~np.isfinite(height) | (height < 1-1e-8) | (height > 20+1e-8)).any(axis=1)
+    if evidence is not None:
+        for i in np.flatnonzero(outside):
+            values = height[i]*250
+            value = values[np.argmax(np.maximum(250-values, values-5000))]
+            if np.isfinite(value):
+                evidence[keep[i]]["bounds"] = dict(value=float(value))
     height = np.nan_to_num(height).clip(1, 20).round(8)
     low, high = np.floor(height).astype(int), np.ceil(height).astype(int)
     # A categorical signal in any bounding layer or forecast cannot be
@@ -152,16 +164,8 @@ def _check(fields, times, nodes, bearing, start, duration, h0, h1, prefs, final,
         masks = np.zeros(len(keep), np.uint32)
         for values, bits in zip(risks, corners(fields["cause"])):
             masks |= np.bitwise_or.reduce(np.where(values == risk[:, None], bits, 0), axis=1)
-    at_center = np.broadcast_to(final, duration.shape)[keep]
-    if np.any(at_center):
-        for idx in (t0, t1):
-            surface = fields["risk"][idx[:, -1], n[:, -1], 0]
-            if causes is not None:
-                mask = fields["cause"][idx[:, -1], n[:, -1], 0]
-                masks[at_center & (surface > risk)] = 0
-                masks |= np.where(at_center & (surface >= risk), mask, 0).astype(np.uint32)
-            risk = np.maximum(risk, np.where(at_center, surface, 0))
-    wind = wind_components_array(sample("u"), sample("v"), bearing[keep])
+    u, v = sample("u"), sample("v")
+    wind = wind_components_array(u, v, bearing[keep])
     for key, values in zip(("head", "cross"), wind):
         if key in prefs.disabled:
             continue
@@ -176,8 +180,54 @@ def _check(fields, times, nodes, bearing, start, duration, h0, h1, prefs, final,
         masks[risk == 2] = BITS["missing"]
         masks[outside] = BITS["bounds"]
         causes[keep] = masks
+        if evidence is not None:
+            _record_samples(evidence, keep, masks, n, height, low, high, t0, t1, fields, u, v, wind)
     result[keep] = np.where(outside, 3, risk)
     return result
+
+
+def _record_samples(records, keep, masks, nodes, height, low, high, t0, t1, fields, u, v, wind):
+    """Retain values from the exact checks that triggered each cause, never the map background."""
+    for code, values in zip(("head", "cross"), wind):
+        ids = np.flatnonzero(masks & BITS[code])
+        if not ids.size:
+            continue
+        for i, j in zip(ids, np.argmax(values[ids], axis=1)):
+            speed = np.hypot(u[i, j], v[i, j])
+            direction = float(np.degrees(np.arctan2(-u[i, j], -v[i, j])) % 360) if speed else None
+            records[keep[i]][code] = dict(value=float(values[i, j]), height=float(height[i, j]*250),
+                                          direction=direction, speed=float(speed))
+    # The categorical decision uses all four bounding corners, not a time average.
+    metric = {"temp": "temp_c", "icing": "icing_index", "turbulence": "turbulence_score",
+              "cb": "thunder_score", "thunder": "thunder_score", "showers": "conv_mmh",
+              "severe": "severe"}
+    for code, field in metric.items():
+        ids = np.flatnonzero(masks & BITS[code])
+        if not ids.size:
+            continue
+        for ti, level in ((t0, low), (t0, high), (t1, low), (t1, high)):
+            indices = ti[ids], nodes[ids], level[ids]
+            valid = (fields["cause"][indices] & BITS[code]) != 0
+            values = fields[field][indices]
+            rank = np.where(valid & np.isfinite(values), -values if code == "temp" else values, -np.inf)
+            for i, j, score in zip(ids, np.argmax(rank, axis=1), rank.max(axis=1)):
+                if not np.isfinite(score):
+                    continue
+                dest = records[keep[i]]
+                old = dest.get(code)
+                if old and score <= (-old["value"] if code == "temp" else old["value"]):
+                    continue
+                key = ti[i, j], nodes[i, j], level[i, j]
+                data = dict(value=float(fields[field][key]))
+                if code not in COLUMN:
+                    data["height"] = int(level[i, j])*250
+                for extra in {"turbulence": ("shear_ms_km",), "icing": ("temp_c", "lwc_gm3"),
+                              "thunder": ("precip_mmh",), "cb": ("conv_cloud_pct",),
+                              "severe": ("gust_ms", "precip_mmh", "freezing_rain")}.get(code, ()):
+                    value = fields[extra][key]
+                    if np.isfinite(value):
+                        data[extra] = float(value)
+                dest[code] = data
 
 
 @dataclass
@@ -218,10 +268,11 @@ def _advance(layer, ring, edges, fields, times, prefs, corrections, *, report=No
         _, indices, inverse = np.unique(records.view("V16").ravel(), return_index=True, return_inverse=True)
 
 
-    def check(index, causes=None):
+    def check(index, causes=None, evidence=None):
         key = (src[index], shift[index]+1)
         return _check(fields, times, edges[1][key], edges[2][key], layer.eta[parent[index]],
-                      duration[index], layer.level[parent[index]], h[index], prefs, ring == 1, **({} if causes is None else {"causes": causes}))
+                      duration[index], layer.level[parent[index]], h[index], prefs,
+                      **({} if causes is None else {"causes": causes, "evidence": evidence}))
     severity = np.empty(len(indices), np.uint8)
     for i in range(0, len(indices), 4096):
         severity[i:i+4096] = check(indices[i:i+4096])
@@ -232,8 +283,8 @@ def _advance(layer, ring, edges, fields, times, prefs, corrections, *, report=No
         match = ((src == a0) & (angle == a1) & (layer.level[parent] == z0)
                  & (h == z1) & (abs(layer.eta[parent]-when) < 1e-6))
         if isinstance(value, tuple):
-            value, bits = value
-            overrides.append((match, bits))
+            value, bits, *record = value
+            overrides.append((match, bits, record[0] if record else {}))
         severity[match] = np.maximum(severity[match], value)
     yellow = layer.yellow[parent]+duration*(severity == 1)
     moves = layer.moves[parent]+abs(shift)+abs(dh.ravel()[branch])
@@ -251,12 +302,17 @@ def _advance(layer, ring, edges, fields, times, prefs, corrections, *, report=No
         if failed.size:
             ix = np.flatnonzero(np.isin(origins, failed))
             masks = np.zeros(len(ix), np.uint32)
+            records = [{} for _ in ix]
             for i in range(0, len(ix), 4096):
-                check(ix[i:i+4096], masks[i:i+4096])
-            for match, bits in overrides:
+                check(ix[i:i+4096], masks[i:i+4096], records[i:i+4096])
+            for match, bits, record in overrides:
                 masks[match[ix]] = bits
+                for i in np.flatnonzero(match[ix]):
+                    records[i] = record
             for o in failed:
-                report["failed"][int(o)] = (ring, masks[origins[ix] == o])
+                group = np.flatnonzero(origins[ix] == o)
+                report["failed"][int(o)] = (ring, masks[group])
+                report.setdefault("evidence", {})[int(o)] = [records[i] for i in group]
         if cap and best.size:
             # Bounded first pass. Any disconnected origin pruned here is retried.
             order = np.lexsort((moves[best], eta[best].round(5), yellow[best].round(5), origins[best]))
@@ -304,7 +360,7 @@ def _trace(layers, azimuths, lat, lon, lookup, fields, times, start, prefs, j=No
     return out
 
 
-def _verify(track, lookup, fields, times, prefs, corrections, *, causes=None):
+def _verify(track, lookup, fields, times, prefs, corrections, *, causes=None, evidence=None):
     """Recheck the winner at <28 m spacing, including jumps between GFS nodes."""
     x, y, h = track["lon"], track["lat"], track["height"]//250
     a, eta = track["angle_index"], track["elapsed"]
@@ -324,11 +380,14 @@ def _verify(track, lookup, fields, times, prefs, corrections, *, causes=None):
                                      extra, np.ones(len(nodes))])
         _, nodes, bearing = _samples(x[:-1], y[:-1], x[1:], y[1:], lookup, fractions)
     status = _check(fields, times, nodes, bearing, eta[:-1], np.diff(eta), h[:-1], h[1:],
-                    prefs, track["km"][1:] == 0, fractions, **({} if causes is None else {"causes": causes}))
+                    prefs, fractions, **({} if causes is None else {"causes": causes, "evidence": evidence}))
     issues = np.flatnonzero(status > track["severity"][1:])
     for i in issues:
         key = (a[i], a[i+1], h[i], h[i+1], eta[i])
-        corrections[len(x)-1-i][key] = status[i] if causes is None else (status[i], causes[i])
+        if causes is None:
+            corrections[len(x)-1-i][key] = status[i]
+        else:
+            corrections[len(x)-1-i][key] = (status[i], causes[i], evidence[i] if evidence is not None else {})
     return int(issues.min()) if issues.size else None
 
 
@@ -382,14 +441,14 @@ def _single(lat, lon, az, lookup, fields, times, start, prefs, cancel_event):
             if not len(layer.angle):
                 reason = ("Есть пробелы в данных или времени." if uncertain
                           else "Проверьте пороги и ограничения высоты.")
-                return None, f"Цепочка не найдена при переходе к {(ring-1)*10} км. {reason}"
+                return None, f"Расчёт остановился на участке {ring*10}–{(ring-1)*10} км от центра. {reason}"
             layers.append(layer)
         track = _trace(layers, az[:, 0], lat, lon, lookup, fields, times, start, prefs)
         first = _verify(track, lookup, fields, times, prefs, corrections)
         if first is None:
             return track, ""
         del layers[first+1:]
-    return None, "Промежуточные проверки не подтвердили цепочку. Линия не построена."
+    return None, "Нет оценки. Повторная проверка не дала результата."
 
 
 def timed_product(geometry, profiles, run_dt, lead, prefs, progress, cancel_event, *, matrix=False):

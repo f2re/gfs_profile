@@ -98,6 +98,11 @@ class MessengerLocationStore:
                         );
                         CREATE INDEX IF NOT EXISTS idx_messenger_locations_recent
                           ON messenger_user_locations(platform,user_id,active DESC,last_used_at DESC,id DESC);
+                        CREATE TABLE IF NOT EXISTS messenger_location_imports(
+                            platform TEXT NOT NULL,
+                            user_id TEXT NOT NULL,
+                            PRIMARY KEY(platform,user_id)
+                        );
                         """
                     )
             finally:
@@ -212,10 +217,14 @@ class MessengerLocationStore:
                         platform,user_id,coord_key,lat,lon,label,source,use_count,active,created_at,last_used_at
                     ) VALUES(?,?,?,?,?,?,?,1,?,?,?)
                     ON CONFLICT(platform,user_id,coord_key) DO UPDATE SET
-                        lat=excluded.lat,
-                        lon=excluded.lon,
-                        label=excluded.label,
-                        source=excluded.source,
+                        lat=CASE WHEN excluded.last_used_at >= messenger_user_locations.last_used_at
+                            THEN excluded.lat ELSE messenger_user_locations.lat END,
+                        lon=CASE WHEN excluded.last_used_at >= messenger_user_locations.last_used_at
+                            THEN excluded.lon ELSE messenger_user_locations.lon END,
+                        label=CASE WHEN excluded.last_used_at >= messenger_user_locations.last_used_at
+                            THEN excluded.label ELSE messenger_user_locations.label END,
+                        source=CASE WHEN excluded.last_used_at >= messenger_user_locations.last_used_at
+                            THEN excluded.source ELSE messenger_user_locations.source END,
                         active=CASE WHEN excluded.active=1 THEN 1 ELSE messenger_user_locations.active END,
                         last_used_at=CASE
                             WHEN excluded.last_used_at > messenger_user_locations.last_used_at
@@ -251,6 +260,19 @@ class MessengerLocationStore:
         finally:
             conn.close()
         return [item for row in rows if (item := self._row(row))]
+
+    def get(self, platform: str, user_id: str | int, location_id: int) -> MessengerLocation | None:
+        """Resolve an owner's button without changing the active point."""
+        self.init()
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT * FROM messenger_user_locations WHERE platform=? AND user_id=? AND id=?",
+                (str(platform).lower(), str(user_id), int(location_id)),
+            ).fetchone()
+        finally:
+            conn.close()
+        return self._row(row)
 
     def active(self, platform: str, user_id: str | int) -> MessengerLocation | None:
         self.init()
@@ -296,14 +318,31 @@ class MessengerLocationStore:
             conn.close()
         return self._row(row)
 
-    def clear(self, platform: str, user_id: str | int) -> None:
+    def recipes_migrated(self, platform: str, user_id: str | int) -> bool:
+        self.init()
+        conn = self._connect()
+        try:
+            return conn.execute(
+                "SELECT 1 FROM messenger_location_imports WHERE platform=? AND user_id=?",
+                (str(platform).lower(), str(user_id)),
+            ).fetchone() is not None
+        finally:
+            conn.close()
+
+    def mark_recipes_migrated(self, platform: str, user_id: str | int, *, clear: bool = False) -> None:
+        """An explicit clear must prevent reimport of old saved recipes on the next /start."""
         self.init()
         conn = self._connect()
         try:
             with conn:
+                owner = (str(platform).lower(), str(user_id))
                 conn.execute(
-                    "DELETE FROM messenger_user_locations WHERE platform=? AND user_id=?",
-                    (str(platform).lower(), str(user_id)),
+                    "INSERT OR IGNORE INTO messenger_location_imports(platform,user_id) VALUES(?,?)", owner,
                 )
+                if clear:
+                    conn.execute("DELETE FROM messenger_user_locations WHERE platform=? AND user_id=?", owner)
         finally:
             conn.close()
+
+    def clear(self, platform: str, user_id: str | int) -> None:
+        self.mark_recipes_migrated(platform, user_id, clear=True)

@@ -14,6 +14,8 @@ from typing import Any, Callable
 from geocode import GeoPoint
 from meteogram_core import available_periods, source_for_id, sources_by_kind
 
+from .location_history import recent_rows
+from .product_locations import save_choice, select_point
 from .callback_codec import CallbackCodecError, decode_callback, encode_callback
 from .contracts import MessengerGateway, NormalizedEvent, ProgressEvent, UiButton, UiKeyboard
 from .map_router import MapMessengerRouter
@@ -178,6 +180,7 @@ class MeteogramMessengerRouter(MapMessengerRouter):
             await gateway.send_text(event.chat_id, "В сообщении нет координат геолокации.")
             return
         point = GeoPoint(float(event.location.lat), float(event.location.lon), f"геолокация {event.location.lat:.4f}, {event.location.lon:.4f}", event.platform)
+        await save_choice(self, event, point)
         await self._send_meteogram_card(event, gateway, FlowState(product="meteogram", step="params", point=point, params=_meteogram_params(state.params)))
 
     async def _callback(self, event: NormalizedEvent, gateway: MessengerGateway) -> None:
@@ -236,11 +239,9 @@ class MeteogramMessengerRouter(MapMessengerRouter):
             await gateway.send_text(event.chat_id, "Сценарий метеограммы устарел. Запустите /meteogram.")
             return
 
-        if data.action == "place":
-            try:
-                point = state.candidates[int(data.value or "")]
-            except (ValueError, IndexError):
-                await gateway.send_text(event.chat_id, "Вариант точки устарел.")
+        if data.action in {"place", "recent"}:
+            point = await select_point(self, event, gateway, state, data)
+            if point is None:
                 return
             if state.params.get("_direct"):
                 await self._run_meteogram(event, gateway, point, _meteogram_params(state.params))
@@ -295,7 +296,7 @@ class MeteogramMessengerRouter(MapMessengerRouter):
 
     async def _ask_meteogram_point(self, event: NormalizedEvent, gateway: MessengerGateway, params: dict[str, Any]) -> None:
         self.sessions.set(event.platform, event.user_id, event.chat_id, FlowState(product="meteogram", step="await_point", params=_meteogram_params(params)))
-        await gateway.send_text(event.chat_id, "📊 Метеограмма · укажите город, координаты или геолокацию.", keyboard=menu_keyboard([[UiButton("📍 Геолокация", "request_location")]]))
+        await gateway.send_text(event.chat_id, "📊 Метеограмма · укажите город, координаты или геолокацию.", keyboard=menu_keyboard([[UiButton("📍 Геолокация", "request_location")], *await recent_rows(self, event, "meteo")]))
 
     async def _resolve_meteogram_point(self, event: NormalizedEvent, gateway: MessengerGateway, raw: str, params: dict[str, Any]) -> None:
         try:
@@ -312,6 +313,7 @@ class MeteogramMessengerRouter(MapMessengerRouter):
             rows = [[UiButton(_short_label(point), "callback", encode_callback("meteo", "place", i))] for i, point in enumerate(state.candidates)]
             await gateway.send_text(event.chat_id, "Выберите точку:", keyboard=menu_keyboard(rows))
             return
+        await save_choice(self, event, candidates[0])
         await self._send_meteogram_card(event, gateway, FlowState(product="meteogram", step="params", point=candidates[0], params=_meteogram_params(params)))
 
     async def _resolve_meteogram_direct(self, event: NormalizedEvent, gateway: MessengerGateway, raw: str) -> None:
@@ -331,6 +333,7 @@ class MeteogramMessengerRouter(MapMessengerRouter):
             rows = [[UiButton(_short_label(point), "callback", encode_callback("meteo", "place", i))] for i, point in enumerate(state.candidates)]
             await gateway.send_text(event.chat_id, "Выберите точку:", keyboard=menu_keyboard(rows))
             return
+        await save_choice(self, event, candidates[0])
         await self._run_meteogram(event, gateway, candidates[0], p)
 
     async def _send_meteogram_card(self, event: NormalizedEvent, gateway: MessengerGateway, state: FlowState) -> None:

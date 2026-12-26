@@ -216,7 +216,7 @@ def _legend(fig):
     _label(fig, 7.08, 15.88, "×   ВНГО неизвестна", 11.5, SUB)
 
 
-def render_time(cube, lat, lon, name, subtitle, track):
+def render_time(cube, lat, lon, name, subtitle, track, *, note=""):
     """Render one selected model chain, ordered from the outer ring inwards."""
     times = _clock(track)
     markers = np.round(np.linspace(0, len(times)-1, 5)).astype(int)
@@ -226,7 +226,8 @@ def render_time(cube, lat, lon, name, subtitle, track):
         _label(fig, .35, .35, "Подлёт с учётом времени", 20, bold=True)
         _label(fig, 12.4, .35, " ".join(name.split())[:45], 17, bold=True, width=6, align="right")
         _label(fig, .35, .78, subtitle, 12.5, SUB, width=8.3)
-        _label(fig, 12.4, .78, "Не для навигации", 12.5, "#9C470C", bold=True, align="right")
+        _label(fig, 12.4, .78, f"Вход · №{track['sector'][0]:02.0f} · {track['height'][0]:g} м",
+               12.5, bold=True, align="right")
         _label(fig, .35, 1.19, f"Карта на старте   ·   {cube.heights[cube.selected]:g} м над землёй"
                f"   ·   Радиус {cube.radii[-1]:g} км", 13, bold=True)
         _label(fig, 12.4, 1.19, f"Центр {lat:.4f}°   {lon:.4f}°", 10.8, SUB, align="right")
@@ -234,10 +235,10 @@ def render_time(cube, lat, lon, name, subtitle, track):
         _summary(fig, track, markers, times)
         _label(fig, .35, 9.64, "Разрез по времени прохождения", 16.5, bold=True)
         _label(fig, 12.4, 9.64, "Высота над землёй, м   ·   Время UTC", 11.5, SUB, align="right")
-        _label(fig, .35, 9.98, "Из двух соседних сроков берём меньшую ВНГО. Штриховка означает сигнал хотя бы в одном сроке.", 11.2, SUB)
+        _label(fig, .35, 9.98, "ВНГО показана для справки. Штриховка означает сигнал хотя бы в одном из двух соседних сроков.", 11.2, SUB)
         _cross_section(fig, track, markers, times)
         _legend(fig)
-        _label(fig, .35, 16.49, "Связность по модели не подтверждает возможность полёта.", 11.5, SUB)
+        _label(fig, .35, 16.49, note, 11.5, SUB, width=9.3)
         _label(fig, 12.4, 16.49, "Основа Natural Earth" if layers else "Без фоновых слоёв карты",
                10.5, SUB, align="right")
         return _png(fig)

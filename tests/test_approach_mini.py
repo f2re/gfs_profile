@@ -41,6 +41,7 @@ class MiniTests(unittest.IsolatedAsyncioTestCase):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         tmp = self.stack.enter_context(tempfile.TemporaryDirectory())
+        self.stack.enter_context(patch("telegram_user_state.DEFAULT_DB_PATH", Path(tmp)/"telegram.sqlite3"))
         self.stack.enter_context(patch("messenger.mini_launch.STATE", Path(tmp)/"receipt"))
         self.stack.enter_context(patch.dict(os.environ, dict(
             APPROACH_MINI_MODE="auto", MESSENGER_RUNTIME_ENABLED="1",
@@ -148,6 +149,38 @@ class MiniTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(status["state"], "error")
                 self.assertIn("GFS", status["message"])
                 self.assertNotRegex(status["message"], r"nomads|https|file=|Server Error")
+
+    async def test_history_survives_restart_failure_and_has_owner_scoped_ids(self):
+        from messenger.location_history import recent_points, remember_point
+
+        for pf in ("telegram", "max"):
+            self.assertEqual((await self.post(pf, "init")).json()["recent"], [])
+            await self.post(pf, "find", query="Москва")
+            self.assertEqual(recent_points(self.router, pf, 77), [])
+            # Launch parameters and a failed geocoder search cannot populate recent history.
+            point = dict(label="Казань", lat=55.79, lon=49.12)
+            with patch("messenger.approach_mini.make_result", side_effect=GfsProfileError("нет данных")):
+                with self.assertLogs("messenger.approach_mini", level="ERROR"):
+                    response = await self.post(pf, "calculate", point=point, lead=24)
+                    await self.mini.jobs[pf, "77"].task
+            self.assertTrue(response.json()["remembered"])
+            self.assertEqual(recent_points(self.router, pf, 77)[0]["label"], "Казань")
+            self.assertTrue(remember_point(self.router, pf, 77, self.point))
+            restarted = MiniApp(MessengerRouter(self.router.deps))
+            self.addAsyncCleanup(restarted.shutdown)
+            result = await restarted.dispatch((pf, "77"), "", "init", {})
+            self.assertEqual({r["label"] for r in result["recent"]}, {"Казань", "Москва"})
+            key = next(r["id"] for r in result["recent"] if r["label"] == "Казань")
+            denied = await self.post(pf, "calculate", signed(pf, user=88), recent_id=key, lead=0)
+            self.assertEqual(denied.status_code, 404)
+            self.assertFalse((await self.post(pf, "init", signed(pf, user=88))).json()["recent"])
+            with patch("messenger.approach_mini.make_result", return_value=gzip.compress(b"{}")) as compute:
+                response = await self.post(pf, "calculate", recent_id=key, point=dict(lat=0, lon=0), lead=24)
+                await self.mini.jobs[pf, "77"].task
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(compute.call_args.args[0], point)
+                self.assertEqual(len(response.json()["recent"]), 2)
+            self.assertEqual((await self.post(pf, "calculate", recent_id="bad", lead=24)).status_code, 404)
 
     async def test_validation_and_stop(self):
         params = dict(lead=24, point=dict(lat=55, lon=37))

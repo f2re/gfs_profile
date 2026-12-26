@@ -16,6 +16,8 @@ from gfs_core import GfsRun, GfsProfileError, canonical_leads
 from forecast_presentation import forecast_run_label, forecast_valid_range_label
 from route_weather_config import ROUTE_MAP_CONTEXT_KM
 from datetime import timedelta
+from .location_history import recent_rows
+from .product_locations import pick_recent, save_choice
 from .callback_codec import encode_callback, decode_callback, CallbackCodecError
 from .contracts import ProgressEvent, UiButton
 from .meteogram_router import MeteogramMessengerRouter
@@ -135,10 +137,12 @@ class RouteMapMessengerRouter(MeteogramMessengerRouter):
             else:
                 self.sessions.set(event.platform,event.user_id,event.chat_id,FlowState(product="route_map",step="await_route"))
                 await gateway.send_text(event.chat_id,"🗺️ Погода по маршруту\nВведите начало → конец, например Москва → Тула. Можно отправить геолокацию старта.",
-                    keyboard=menu_keyboard([[UiButton("📍 Старт из геолокации","request_location")]]))
+                    keyboard=menu_keyboard([[UiButton("📍 Старт из геолокации","request_location")], *await recent_rows(self, event, "route_map")]))
             return
         if not command and active:
-            if state.step == "await_route":
+            if event.platform == "telegram" and (event.text or "").strip().startswith("🕘 "):
+                await self._route_map_recent(event, gateway, state, None, state.step)
+            elif state.step == "await_route":
                 await self._route_map_resolve(event,gateway,event.text or "")
             elif state.step == "await_destination":
                 await self._route_map_find(event,gateway,state,event.text or "",1)
@@ -150,17 +154,37 @@ class RouteMapMessengerRouter(MeteogramMessengerRouter):
     async def _location(self,event,gateway):
         state=self.sessions.get(event.platform,event.user_id,event.chat_id)
         if state is not None and state.product=="route_map" and event.location:
-            point=GeoPoint(event.location.lat,event.location.lon,"Геолокация",event.platform)
-            if state.step=="await_route":
-                state.params={"points":[point],"params":normalize_route_map_params(),"run":None,"direct":False}
-                state.step="await_destination"
-                await gateway.send_text(event.chat_id,"Старт принят. Укажите город или координаты назначения.")
-            elif state.step=="await_destination":
-                await self._route_map_card(event,gateway,state.params["points"][0],point,state.params["params"],state.params.get("run"))
-            elif state.step=="choose_point":
-                await self._route_map_pick(event,gateway,state,point,state.params["candidate_index"])
+            point = GeoPoint(event.location.lat, event.location.lon,
+                             f"геолокация {event.location.lat:.4f}, {event.location.lon:.4f}", event.platform)
+            if state.step == "choose_point":
+                await self._route_map_pick(event, gateway, state, point, state.params["candidate_index"])
+            elif state.step in {"await_route", "await_destination"}:
+                await self._route_map_accept(event, gateway, state, point)
             return
         await super()._location(event,gateway)
+
+    async def _route_map_recent(self, event, gateway, state, value, step):
+        if state is None or state.product != "route_map" or step not in {"await_route", "await_destination"}:
+            await gateway.send_text(event.chat_id, "Выбор устарел. Начните /route_map заново.")
+            return
+        point = await pick_recent(self, event, gateway, state, value, step=step)
+        if point:
+            await self._route_map_accept(event, gateway, state, point)
+
+    async def _route_map_accept(self, event, gateway, state, point):
+        if state.step == "await_destination":
+            await self._route_map_pick(event, gateway, state, point, 1)
+            return
+        await save_choice(self, event, point, activate=False, count=True)
+        if self.sessions.get(event.platform, event.user_id, event.chat_id) is not state:
+            return
+        state.params = {"points": [point], "params": normalize_route_map_params(), "run": None, "direct": False}
+        state.step = "await_destination"
+        await gateway.send_text(
+            event.chat_id, f"Старт: {point.label}. Выберите пункт назначения или введите город или координаты.",
+            keyboard=menu_keyboard([[UiButton("📍 Финиш из геолокации", "request_location")],
+                                    *await recent_rows(self, event, "rmq", exclude=point)]),
+        )
 
     async def _route_map_resolve(self,event,gateway,text,direct=False):
         try:
@@ -197,6 +221,9 @@ class RouteMapMessengerRouter(MeteogramMessengerRouter):
                 await gateway.send_text(event.chat_id,f"Не удалось найти пункт. {detail}")
 
     async def _route_map_pick(self,event,gateway,state,point,index):
+        await save_choice(self, event, point, activate=False, count=True)
+        if self.sessions.get(event.platform, event.user_id, event.chat_id) is not state:
+            return
         if index==0:
             state.params["points"]=[point]
             await self._route_map_find(event,gateway,state,state.params["queries"][1],1)
@@ -246,6 +273,12 @@ class RouteMapMessengerRouter(MeteogramMessengerRouter):
         try: cb=decode_callback(event.callback_payload or "")
         except CallbackCodecError:
             await super()._callback(event,gateway)
+            return
+        if cb.scope in {"route_map", "rmq"} and cb.action == "recent":
+            await gateway.answer_callback(event)
+            state = self.sessions.get(event.platform, event.user_id, event.chat_id)
+            step = "await_route" if cb.scope == "route_map" else "await_destination"
+            await self._route_map_recent(event, gateway, state, cb.value, step)
             return
         if cb.scope=="rmq":
             await gateway.answer_callback(event)

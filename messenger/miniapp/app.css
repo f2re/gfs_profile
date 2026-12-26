@@ -59,6 +59,15 @@ form,#busy{padding:6px 17px 0}
 progress{width:100%}
 #search{margin-top:5px}
 #places button{width:100%;margin-top:6px;text-align:left}
+#history{margin:0 0 12px}
+.history-heading{display:flex;align-items:center;justify-content:space-between;min-height:29px;font-size:13px}
+#more-points{min-height:36px;color:var(--teal);border:0;padding:0 4px;font-size:13px}
+#more-points[hidden]{display:none}
+#recent{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-top:4px}
+#recent button{display:block;text-align:left;padding:6px 8px;min-height:52px;background:#f5f8fa;border-color:var(--line)}
+#recent span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#recent span+span{font-size:11px;font-weight:450;color:var(--muted)}
+#recent [aria-pressed=true]{background:#e6f5f2;border-color:var(--teal);color:var(--teal)}
 #back{width:44px}
 #hazards{display:grid;grid-template-columns:1fr 1fr;gap:1px}
 #hazards label,#limits label{display:flex;align-items:center;gap:4px;min-height:43px}

@@ -13,8 +13,9 @@
 <button id="edit" disabled><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M1 6H19M1 14H19"/><circle cx="7" cy="6" r="2.4" fill="white"/><circle cx="14" cy="14" r="2.4" fill="white"/></svg>Параметры</button>
 </header>
 <div id="info" role="status">Подключение к боту…</div>
+<div id="save-warning" role="status"></div>
 <div id="view" hidden>
-<nav><button data-tab="map">Карта</button><button data-tab="cut">Разрез</button><button data-tab="grid">12 × 20</button></nav>
+<nav><button data-tab="map">Карта</button><button data-tab="cut">Разрез</button><button data-tab="grid">Таблица</button></nav>
 <div class="pair choices">
 <label>Сектор · азимут<select id="sector"></select></label>
 <label>Высота входа<select id="alt"></select></label>
@@ -37,22 +38,26 @@
 <h2 id="pos"></h2><input type="range" id="step" min="0" aria-label="Шаг по удалению">
 <div id="metrics"></div>
 </div>
-<p id="gap">Для этой пары нет подтверждённого разреза. Выберите другую высоту или сектор.</p>
+<p id="gap">Для разреза выберите в таблице синюю или жёлтую ячейку.</p>
 </section>
 <p id="foot"></p>
 <details><summary>Как читать результат</summary>
-<p>Цвет фона относится к высоте входа на исходный срок. Сектор выбирается по оси на внешнем кольце. Линия меняет высоту и время. Золотые участки отмечают средний сигнал. Штрих на карте отмечает явление в столбе, точка — частичные данные. На разрезе нижняя полоса показывает смену сектора, точка в слое означает пропуск данных.</p>
-<p>Разрыв означает, что поиск на сетке остановился. «Нет оценки» означает недостаток данных или отсутствие подтверждения после повторной проверки. Время рассчитывается по заданной путевой скорости. Ограничения разворота и препятствия не моделируются.</p>
+<p>Цвет фона относится к высоте входа на исходный срок. Сектор выбирается по оси на внешнем кольце. Линия меняет высоту и время. Жёлтые участки отмечают попадание в заданный диапазон. Штрих на карте отмечает явление в столбе, точка — частичные данные. На разрезе нижняя полоса показывает смену сектора, точка в слое означает пропуск данных.</p>
+<p>«Путь не найден» — на указанном участке ни один из проверенных вариантов не прошёл по заданным критериям. «Нет оценки» — недостаточно данных или расчёт не дал однозначного результата. Время рассчитывается по заданной путевой скорости. Ограничения разворота и препятствия не моделируются.</p>
 </details>
 </div>
-<footer>Модель GFS · не для навигации</footer>
+<footer>NOAA/NCEP · модель GFS 0,25°</footer>
 </main>
 <dialog id="sheet">
 <form id="params">
 <h2>Параметры <button id="back" type="button" aria-label="Закрыть">✕</button></h2>
 <label for="query">Город или координаты</label>
 <div id="search"><input id="query" placeholder="Москва или 55.75 37.62" maxlength="150" aria-label="Город или координаты" required><button id="find" type="button">Найти</button></div>
-<div id="places"></div><p id="coords"></p>
+<div id="places"></div><p id="coords" aria-live="polite"></p>
+<div id="history" hidden>
+<div class="history-heading"><b>Недавние точки</b><button type="button" id="more-points" aria-expanded="false">Все</button></div>
+<div id="recent"></div>
+</div>
 <div class="pair">
 <label>Срок GFS<select id="lead"></select></label>
 <label>Радиус, км<input id="radius" type="number" inputmode="numeric" required min="50" max="500" step="10"></label>
@@ -64,7 +69,7 @@
 <label>Высота входа, м<select id="start"></select></label>
 </div>
 <details id="thresholds"><summary>Пороги и явления</summary>
-<p>Границы среднего сигнала включены. Отметьте критерии для расчёта.</p>
+<p>Границы диапазона включены. ВНГО, туман, дымка и метель влияют только на приземный срез.</p>
 <div id="limits"></div><div id="hazards"></div>
 </details>
 <p>Параметры сохранятся и для бота. Расчёт охватывает все 12 секторов и 20 высот.</p>

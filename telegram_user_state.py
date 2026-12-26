@@ -247,6 +247,9 @@ def remember_location(
     init_db(db_path)
     now = _utc_ts()
     with _connection(db_path) as conn:
+        # Chat and Mini App may confirm the same point in different processes.
+        # Lock before looking for a matching location to avoid duplicate inserts.
+        conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(
             """
             SELECT * FROM user_locations
@@ -338,6 +341,22 @@ def get_recent_locations(
             (user_id, max(1, min(int(limit), 50))),
         ).fetchall()
     return [_row_to_location(row) for row in rows]
+
+
+def get_location(
+    user_id: int,
+    location_id: int,
+    *,
+    db_path: str | Path | None = None,
+) -> StoredLocation | None:
+    """Resolve an owner's button without changing the active point."""
+    init_db(db_path)
+    with _connection(db_path) as conn:
+        row = conn.execute(
+            "SELECT * FROM user_locations WHERE user_id=? AND id=?",
+            (int(user_id), int(location_id)),
+        ).fetchone()
+    return _row_to_location(row) if row is not None else None
 
 
 def get_active_location(

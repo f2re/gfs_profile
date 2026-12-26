@@ -132,7 +132,7 @@ def _flag(condition, *required):
     return bool(condition) if all(math.isfinite(x) for x in required) else None
 
 
-def _surface(f):
+def _surface(f, *, diagnostics=None):
     """Column/surface proxies, attached once to the bottom row only."""
     vis, rh = f["vis"], f["r2"]
     pr, conv = f["prate"] * 3600., f["cpr"] * 3600.
@@ -140,6 +140,8 @@ def _surface(f):
     gust, snow, fz = f["gust"], f["csnow"], f["cfrzr"]
     speed = math.hypot(f["u10"], f["v10"])
     score = thunder_score(cape, cin, None, cc, conv)
+    if diagnostics is not None:
+        diagnostics.update(thunder_score=score, conv_cloud_pct=_number(cc), freezing_rain=_number(fz))
     severe = (_flag(gust >= 25, gust), _flag(pr >= 30, pr), _flag(fz >= .5, fz))
     return {
         "cb": _flag(score >= 2 and cc > 0, cape, cin, cc, conv),
@@ -190,7 +192,8 @@ def _column(node, f):
     idx = np.where(known, np.where(active, idx, 0.), np.nan)
     ceiling = native_ceiling(f["ceiling"])
     agl = math.inf if ceiling.status == "absent" else ceiling.agl_m
-    surface = _surface(f)
+    extra = {}
+    surface = _surface(f, diagnostics=extra)
     result = []
     for i, height in enumerate(HEIGHTS):
         hazards = dict.fromkeys(surface, False) if i else surface
@@ -199,6 +202,7 @@ def _column(node, f):
             score = turbulence_proxy_score(shear[i-1] * 1000, ri[i-1])
             hazards["turbulence"] = _flag(score >= 2, score, theta[i-1], theta[i])
         result.append(dict(
+            **({} if i else extra), turbulence_score=_number(score) if i else None,
             grid_lat=node[0], grid_lon=node[1], height_m=height, u=_number(u[i]), v=_number(v[i]),
             cloud_pct=_number(cc[i]), lwc_gm3=_number(liquid[i]), terrain_m=_number(f["orog"]),
             temp_c=_number(t[i] - 273.15), ceiling_m=math.inf if i else agl, hazards=hazards,

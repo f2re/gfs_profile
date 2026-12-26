@@ -8,7 +8,7 @@ from geocode import GeoPoint
 from gfs_core import canonical_leads
 from messenger.menu_catalog import CANCEL_TEXT, PRODUCT_LABELS, is_cancel_text, product_button_label, product_rows
 from forecast_time import forecast_lead_label, forecast_time_lines
-from user_location_session import recent_location_button_label
+from user_location_session import recent_location_button_labels
 
 COMMON_LEADS = (0, 3, 6, 12, 24, 48)
 LEAD_PAGE_SIZE = 12
@@ -101,7 +101,7 @@ def location_keyboard(recent_locations: list[GeoPoint] | None = None) -> ReplyKe
     """Temporary keyboard shown only while a point is requested."""
 
     rows: list[list[KeyboardButton]] = [[KeyboardButton("📍 Моя геолокация", request_location=True)]]
-    recent_buttons = [KeyboardButton(recent_location_button_label(point)) for point in (recent_locations or [])[:4]]
+    recent_buttons = [KeyboardButton(label) for label in recent_location_button_labels((recent_locations or [])[:4])]
     for index in range(0, len(recent_buttons), 2):
         rows.append(recent_buttons[index : index + 2])
     rows.append([KeyboardButton(CANCEL_TEXT)])

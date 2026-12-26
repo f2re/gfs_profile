@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from contextlib import closing
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import json
 import math
 import os
@@ -14,6 +14,8 @@ HAZARDS = {
     "severe": "ОЯП", "icing": "обледенение", "fog": "туман", "mist": "дымка",
     "blizzard": "метель",
 }
+SURFACE_ONLY = frozenset({"ceiling", "fog", "mist", "blizzard"})
+
 # Low and high boundary in physical units. Both boundaries belong to yellow.
 LIMITS = {
     "head": ("встречный", "м/с", 0, 150),
@@ -40,6 +42,10 @@ class Settings:
     start: int = 0
     finish: int = 0
     timed: bool = True
+
+    def aloft(self) -> Settings:
+        """The height grid ends above ground, even at the centre of the map."""
+        return replace(self, disabled=tuple(sorted(SURFACE_ONLY.union(self.disabled))))
 
     def edit(self, argument: str) -> Settings:
         if argument.strip().lower() in {"reset", "сброс"}:
@@ -155,6 +161,7 @@ def settings_text(platform, user_id, argument="") -> str:
              f"Открыть в HTML • сектор sector={prefs.sector}, вход start={prefs.start} м",
              f"Высота у центра для всей матрицы • finish={prefs.finish} м над землёй",
              "0 в секторе и высотах — автоматический выбор. Выбранный срок задаёт время входа.",
+             "ВНГО, туман, дымка и метель влияют только на приземный срез.",
              "🟡 Диапазоны с границами включительно"]
     for key, (label, unit, _, _) in LIMITS.items():
         a, b = getattr(prefs, key)

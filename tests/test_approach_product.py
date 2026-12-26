@@ -68,6 +68,12 @@ class ApproachTests(unittest.TestCase):
             self.assertEqual(operator_settings("max", 7, "mist=on").disabled, ())
             self.assertEqual(operator_settings("max", 7, "reset"), Settings())
 
+    def test_surface_signals_stay_on_surface_even_if_fields_are_broadcast(self):
+        sample = dict(u=0, v=0, temp_c=2, ceiling_m=120, hazards=dict(self.clear, fog=True))
+        ground, upper = diagnose([dict(course_deg=0)], [[sample, sample]], [10, 2000], Settings())
+        self.assertEqual(ground["reasons"], ("ВНГО", "туман"))
+        self.assertEqual((upper["color"], upper["reasons"], upper["missing"]), ("red", (), ()))
+
     def test_ground_only_selection_excludes_upper_levels_from_aggregation(self):
         geometry = list(radial_geometry(55, 37, 50))
         s = dict(u=3, v=12, temp_c=-3, ceiling_m=400, hazards=self.clear)

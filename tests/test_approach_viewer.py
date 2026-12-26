@@ -115,6 +115,10 @@ class ApproachViewerTests(unittest.TestCase):
         data = json.loads(page.split("const data=", 1)[1].split(";\n", 1)[0])["rows"]
         self.assertEqual(len(data), 240)
         self.assertEqual(data[0]["km"], 0)
+        self.assertEqual(data[0]["label"], "Путь не найден")
+        self.assertIn("10–0 км от центра · Обледенение", data[0]["detail"])
+        self.assertNotIn("Разрыв", page)
+        self.assertNotIn("не подтверждает возможность", page)
         self.assertIsNone(data[-1]["km"])
         self.assertEqual(data[-1]["reason"], rows[-1]["reason"])
         packed = data[1]["track"]

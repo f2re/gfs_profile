@@ -12,8 +12,142 @@ from approach_sectors import COLUMN
 from approach_time import (BITS, CAUSES, Layer, _advance, _edges, _prepare, _trace, _verify)
 from gfs_core import GfsProfileError
 
-LABEL = {"clear": "Без сигналов", "yellow": "Средний сигнал",
-         "blocked": "Разрыв по сетке", "unknown": "Нет оценки"}
+LABEL = {"clear": "До центра без срабатываний", "yellow": "До центра с жёлтыми участками",
+         "blocked": "Путь не найден", "unknown": "Нет оценки"}
+CODES = {
+    "head": ("Встр", "Встречный ветер"), "cross": ("Бок", "Боковой ветер"),
+    "temp": ("Т", "Низкая температура"),
+    "icing": ("Лёд", "Обледенение"), "turbulence": ("Блт", "Болтанка"),
+    "cb": ("Cb", "Кучево-дождевые облака"), "thunder": ("Г", "Гроза"),
+    "severe": ("ОЯ", "Опасное явление"), "showers": ("Лв", "Ливень"),
+    "vertical": ("↕", "Набор / снижение"), "bounds": ("Выс", "Вне 250–5000 м"),
+    "finish": ("Ц", "Высота в центре"), "missing": ("?", "Не хватает данных"),
+    "limit": ("Нп", "Проверка не завершена"),
+}
+
+
+def interval_code(row):
+    # The most frequent cause on the entire path may differ from the first one.
+    return row.get("first_code", row["code"])
+
+
+def cause_text(row, prefs=None):
+    code = interval_code(row)
+    if row["status"] == "unknown":
+        return row["reason"] or CODES.get(code, ("", ""))[1]
+    name = CODES.get(code, ("", row["reason"]))[1]
+    if prefs is None or code not in ("head", "cross", "temp"):
+        return name
+    low, high = getattr(prefs, code)
+    unit = "°C" if code == "temp" else "м/с"
+    if row["status"] == "yellow":
+        limit = f"{low:g}…{high:g}"
+    else:
+        limit = f"> {high:g}" if code in ("head", "cross") else f"< {low:g}"
+    return f"{name} {limit.replace('.', ',')} {unit}"
+
+
+def sector_direction(sector):
+    """Cardinal/intercardinal bearing of the entry point as seen from the centre."""
+    return ("С", "ССВ", "ВСВ", "В", "ВЮВ", "ЮЮВ", "Ю", "ЮЮЗ", "ЗЮЗ", "З", "ЗСЗ", "ССЗ")[sector-1]
+
+
+def _num(value, digits=1):
+    text = f"{value:.{digits}f}".rstrip("0").rstrip(".")
+    if value and float(text) == 0:
+        text = f"{value:.3g}"
+    return text.replace(".", ",")
+
+
+def evidence_lines(row, prefs=None):
+    """Value, governing threshold and location from the same sampled transition."""
+    code, sample = interval_code(row), row.get("sample", {})
+    if row["status"] == "clear":
+        return "", ""
+    if row["status"] == "unknown":
+        return cause_text(row, prefs), ""
+    if code == "finish" and prefs and prefs.finish:
+        return f"В центре требуется {prefs.finish} м", "До центра не хватает шагов по 250 м"
+    if not sample or not prefs:
+        return cause_text(row, prefs), ""
+    value = sample["value"]
+    h = sample.get("height")
+    level = f"{h:.0f} м" if h is not None else "Весь столб"
+    if code in ("head", "cross", "temp"):
+        low, high = getattr(prefs, code)
+        unit = "°C" if code == "temp" else "м/с"
+        warn = row["status"] == "yellow"
+        bound = low if code == "temp" else high
+        threshold = f"диапазон {_num(low, 3)}…{_num(high, 3)}" if warn else f"порог {_num(bound, 3)}"
+        shown = _num(value, 2)
+        if not warn and float(shown.replace(",", ".")) == bound:
+            shown = ("< " if code == "temp" else "> ") + _num(bound, 3)
+        name = "Температура" if code == "temp" else CODES[code][1]
+        quality = "В диапазоне" if warn else "Ниже порога" if code == "temp" else "Выше порога"
+        where = f"{quality} · {level}"
+        if sample.get("direction") is not None:
+            where += f" · ветер от {round(sample['direction'])%360:03}° · {_num(sample['speed'])} м/с"
+        return f"{name} {shown} {unit} · {threshold} {unit}", where
+    if code == "turbulence":
+        layer = f"{10 if h == 250 else h-250}–{h} м"
+        shear = sample.get("shear_ms_km")
+        extra = f" · сдвиг {_num(shear)} м/с на км" if shear is not None else ""
+        return f"Болтанка · индекс {value:g} из 3 · порог 2", f"Слой {layer}{extra}"
+    if code == "icing":
+        extra = f" · {_num(sample['temp_c'])} °C" if "temp_c" in sample else ""
+        return f"Обледенение · SFIP {_num(value)} из 100 · порог > 0", f"В облаке · {level}{extra}"
+    if code == "bounds":
+        return f"Высота {_num(value, 2)} м · границы 250–5000 м", "Выход за пределы слоя над рельефом"
+    if code == "vertical":
+        name, limit = ("Набор", prefs.climb) if value > 0 else ("Снижение", prefs.descent)
+        return f"{name} {_num(abs(value), 2)} м/с · предел {_num(limit, 3)} м/с", f"Требуемая скорость выше заданной · с {level}"
+    if code == "showers":
+        return f"Ливень · {_num(value, 2)} мм/ч · порог 0,1 мм/ч", "Конвективные осадки · весь столб"
+    if code in ("cb", "thunder"):
+        name, threshold = ("Кучево-дождевые облака", 2) if code == "cb" else ("Гроза", 3)
+        extra = (f"облачность {_num(sample['conv_cloud_pct'])} %" if code == "cb" and "conv_cloud_pct" in sample
+                 else f"осадки {_num(sample['precip_mmh'])} мм/ч" if "precip_mmh" in sample else "конвекция")
+        return f"{name} · балл {value:g} · порог {threshold}", f"Весь столб · {extra}"
+    if code == "severe":
+        if sample.get("gust_ms", 0) >= 25:
+            return f"Порыв {_num(sample['gust_ms'])} м/с · порог 25 м/с", "Критерий ОЯП для всего столба"
+        if sample.get("precip_mmh", 0) >= 30:
+            return f"Осадки {_num(sample['precip_mmh'])} мм/ч · порог 30 мм/ч", "Критерий ОЯП для всего столба"
+        if sample.get("freezing_rain", 0) >= .5:
+            return f"Замерзающий дождь · CFRZR {_num(sample['freezing_rain'])} ≥ 0,5", "Критерий ОЯП для всего столба"
+    return cause_text(row, prefs), ""
+
+
+def _sample_for(code, records):
+    # The most frequent cause can affect many attempted edges. Report its most
+    # pronounced sample and retain the accompanying direction/height unchanged.
+    choices = [r[code] for r in records if code in r]
+    def score(sample):
+        v = sample["value"]
+        if code == "temp":
+            return -v
+        if code == "bounds":
+            return max(250-v, v-5000)
+        return abs(v)
+    return max(choices, key=score, default={})
+
+
+def detail(row, prefs=None):
+    km = row["km"]
+    cause = " · ".join(filter(None, evidence_lines(row, prefs)))
+    if km is None:
+        return cause
+    label = {"yellow": "Первый жёлтый участок", "blocked": "Остановка",
+             "unknown": "Участок"}[row["status"]]
+    if row.get("attempts") and row.get("sample"):
+        code = interval_code(row)
+        extent = "Минимум" if code == "temp" else "Максимум"
+        if code in ("bounds", "vertical"):
+            extent = "Наибольшее отклонение" if code == "bounds" else "Максимум по модулю"
+        if code == "severe":
+            extent = "Пример"
+        cause = f"{cause} · {extent} по критерию. Срабатываний {row['affected']} из {row['attempts']} переходов"
+    return f"{label} {km+10}–{km} км от центра · {cause}"
 
 
 def _row(origin, status, code="", reason="", km=None, track=None):
@@ -60,11 +194,15 @@ def _failure(origin, report):
         return _row(origin, "blocked", "finish", "Высота в центре недостижима с шагом 250 м", km)
     if origin in report["gaps"]:
         gap = report["gaps"][origin]
-        return _row(origin, "unknown", "missing", "На одном из переходов не хватает данных", (gap-1)*10)
+        return _row(origin, "unknown", "missing", "Не хватает данных GFS", (gap-1)*10)
     code, reason = _reasons(masks)
     if not code:
-        return _row(origin, "unknown", "limit", "Причина разрыва не определена", km)
-    return _row(origin, "blocked", code, reason, km)
+        return _row(origin, "unknown", "limit", "Не удалось определить причину остановки", km)
+    row = _row(origin, "blocked", code, reason, km)
+    row["sample"] = _sample_for(code, report.get("evidence", {}).get(origin, ()))
+    row["affected"] = int(np.count_nonzero(masks & BITS[code]))
+    row["attempts"] = len(masks)
+    return row
 
 
 def _pass(ids, prepared, edges, start, prefs, cancel_event, corrections, cap, progress):
@@ -105,7 +243,8 @@ def _pass(ids, prepared, edges, start, prefs, cancel_event, corrections, cap, pr
             continue
         track = _trace(layers, az[:, 0], lat, lon, lookup, fields, times, start, prefs, j)
         masks = np.zeros(len(edges)-1, np.uint32)
-        if _verify(track, lookup, fields, times, prefs, corrections, causes=masks) is not None:
+        records = [{} for _ in masks]
+        if _verify(track, lookup, fields, times, prefs, corrections, causes=masks, evidence=records) is not None:
             retry.add(origin)
             continue
         yellow = np.flatnonzero(track["severity"][1:] == 1)
@@ -113,6 +252,9 @@ def _pass(ids, prepared, edges, start, prefs, cancel_event, corrections, cap, pr
             code, reason = _reasons(masks[yellow])
             km = int(track["km"][yellow[0]+1])
             results[origin] = _row(origin, "yellow", code, reason, km, track)
+            first = _reasons(masks[yellow[:1]])[0]
+            results[origin]["first_code"] = first
+            results[origin]["sample"] = records[yellow[0]].get(first, {})
         else:
             results[origin] = _row(origin, "clear", track=track)
     return results, sorted(retry)
@@ -145,25 +287,47 @@ def solve_matrix(geometry, snapshots, start, prefs, cancel_event=None, progress=
             results.update(found)
             retry.extend(again)
     for origin in retry:
-        results[origin] = _row(origin, "unknown", "limit", "Дополнительная проверка не подтвердила связь")
+        results[origin] = _row(origin, "unknown", "limit", "Повторная проверка не дала результата")
     return _select([results[i] for i in range(240)], prefs)
+
+
+def _height_ranges(heights):
+    """Compress contiguous sampled heights only. Never bridge a failed or missing level."""
+    spans = []
+    for height in sorted(heights):
+        if spans and spans[-1][1] + 250 == height:
+            spans[-1][1] = height
+        else:
+            spans.append([height, height])
+    return ", ".join(str(a) if a == b else f"{a}–{b}" for a, b in spans)
 
 
 def matrix_summary(rows, prefs):
     counts = Counter(r["status"] for r in rows)
-    lines = [f"🧭 12 секторов × 20 высот входа • {prefs.speed} км/ч",
-             f"Без сигналов {counts['clear']}  •  со средним {counts['yellow']}",
-             f"Разрыв {counts['blocked']}  •  нет оценки {counts['unknown']}"]
+    total = counts["clear"] + counts["yellow"]
+    lines = [f"До центра — {total} из {len(rows)} вариантов при {prefs.speed} км/ч",
+             f"Без срабатываний — {counts['clear']} · с жёлтыми участками — {counts['yellow']}",
+             f"Путь не найден — {counts['blocked']} · нет оценки — {counts['unknown']}"]
     if counts["unknown"] == len(rows) and len({r["reason"] for r in rows}) == 1:
-        lines.append(rows[0]["reason"])
-    elif prefs.start or prefs.sector:
-        focus = next(r for r in rows if r["focus"])
-        text = f"Выбрано • № {focus['sector']:02} • вход {focus['height']} м • {LABEL[focus['status']]}"
-        if focus["reason"]:
-            text += " • " + focus["reason"]
-        if focus["km"] is not None:
-            text += f" • {focus['km']+10}–{focus['km']} км"
-        lines.append(text)
+        return "\n".join([*lines, rows[0]["reason"]])
+    hits = {}
+    for r in rows:
+        if r["track"] is not None:
+            hits.setdefault(r["sector"], []).append(r["height"])
+    if hits:
+        lines.append("\nПуть до центра · высоты входа с шагом 250 м")
+        for sector, heights in hits.items():
+            lines.append(f"№{sector:02} · {sector_direction(sector)} {(sector-1)*30:03}° — {_height_ranges(heights)} м")
+    blocked = Counter(r["code"] for r in rows if r["status"] == "blocked" and r["code"])
+    if blocked:
+        code, n = blocked.most_common(1)[0]
+        lines.append(f"\nПричина остановки в {n} из {counts['blocked']} случаев — {CAUSES[code]}")
+    focus = next((r for r in rows if r["focus"]), None)
+    if focus:
+        lines.append(f"\n№{focus['sector']:02} · {(focus['sector']-1)*30:03}° · вход {focus['height']} м")
+        lines.append(LABEL[focus["status"]])
+        if info := detail(focus, prefs):
+            lines.append(info)
     return "\n".join(lines)
 
 
@@ -173,7 +337,9 @@ def matrix_csv(rows, start, prefs):
     writer.writerow(["start_utc", "speed_kmh", "sector", "axis_deg", "start_agl_m", "status", "code",
                      "reason", "interval_outer_km", "interval_inner_km", "selected", "focus",
                      "finish_agl_m", "min_agl_m", "max_agl_m", "duration_s", "arrival_utc",
-                     "yellow_segments", "yellow_s", "sectors"])
+                     "yellow_segments", "yellow_s", "sectors", "interval_code", "detail",
+                     "entry_direction", "interval_value", "sample_agl_m", "wind_from_deg",
+                     "wind_ms", "affected_transitions", "checked_transitions"])
     for r in rows:
         tr, km = r["track"], r["km"]
         info = [""] * 8
@@ -182,7 +348,11 @@ def matrix_csv(rows, start, prefs):
             info = [h[-1], min(h), max(h), round(sec, 3), (start+timedelta(seconds=sec)).isoformat(),
                     int(tr["severity"][1:].sum()), round(np.diff(tr["elapsed"]) @ tr["severity"][1:], 3),
                     " → ".join(f"{k:02}" for k in s[np.r_[True, np.diff(s) != 0]])]
+        sample = r.get("sample", {})
         writer.writerow([start.isoformat(), prefs.speed, r["sector"], (r["sector"]-1)*30, r["height"],
                          LABEL[r["status"]], r["code"], r["reason"], "" if km is None else km+10,
-                         "" if km is None else km, int(r["selected"]), int(r["focus"]), *info])
+                         "" if km is None else km, int(r["selected"]), int(r["focus"]), *info,
+                         interval_code(r), detail(r, prefs), sector_direction(r["sector"]),
+                         *(sample.get(k, "") for k in ("value", "height", "direction", "speed")),
+                         r.get("affected", ""), r.get("attempts", "")])
     return stream.getvalue().encode("utf-8-sig")

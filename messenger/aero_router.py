@@ -11,6 +11,8 @@ from forecast_menu import UNVERIFIED_TIME_TEXT
 from forecast_time import forecast_lead_label, forecast_time_lines
 
 from .aero_service import ParsedAeroInput, build_aero_product_result, parse_aero_input
+from .location_history import recent_rows
+from .product_locations import save_choice, select_point
 from .callback_codec import CallbackCodecError, decode_callback, encode_callback
 from .contracts import MessengerGateway, NormalizedEvent, ProgressEvent, UiButton
 from .personal_router import PersonalMessengerRouter
@@ -149,6 +151,7 @@ class AeroMessengerRouter(PersonalMessengerRouter):
             f"геолокация {event.location.lat:.4f}, {event.location.lon:.4f}",
             event.platform,
         )
+        await save_choice(self, event, point)
         next_state = FlowState(product="aero", step="choose_lead", point=point, pending_run=state.pending_run)
         self.sessions.set(event.platform, event.user_id, event.chat_id, next_state)
         await self._send_aero_lead_picker(event, gateway, next_state, page=0)
@@ -217,11 +220,9 @@ class AeroMessengerRouter(PersonalMessengerRouter):
             await gateway.send_text(event.chat_id, "Сценарий аэродиаграммы устарел. Начните заново: /aero")
             return
 
-        if data.action == "place":
-            try:
-                point = state.candidates[int(data.value or "")]
-            except (ValueError, IndexError):
-                await gateway.send_text(event.chat_id, "Вариант точки устарел. Повторите /aero.")
+        if data.action in {"place", "recent"}:
+            point = await select_point(self, event, gateway, state, data)
+            if point is None:
                 return
             if state.pending_lead is not None:
                 await self._run_aero(event, gateway, point, state.pending_lead, state.pending_run)
@@ -272,7 +273,7 @@ class AeroMessengerRouter(PersonalMessengerRouter):
         await gateway.send_text(
             event.chat_id,
             "🎈 Аэрограмма · GFS data\n📍 Укажите город, координаты или геолокацию.",
-            keyboard=menu_keyboard([[UiButton("📍 Геолокация", "request_location")]]),
+            keyboard=menu_keyboard([[UiButton("📍 Геолокация", "request_location")], *await recent_rows(self, event, "aero")]),
         )
 
     async def _resolve_aero_text(self, event: NormalizedEvent, gateway: MessengerGateway, raw: str) -> None:
@@ -306,6 +307,7 @@ class AeroMessengerRouter(PersonalMessengerRouter):
             )
             return
         point = candidates[0]
+        await save_choice(self, event, point)
         if parsed.lead_from_user:
             await self._run_aero(event, gateway, point, parsed.lead_hour, parsed.run)
             return

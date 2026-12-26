@@ -6,7 +6,8 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 from matplotlib.patches import Circle
 
-from approach_matrix_render import CODES, RIGHT, STATUS, WIDTH, _symbol
+from approach_matrix import CODES, interval_code, sector_direction
+from approach_matrix_render import RIGHT, STATUS, WIDTH, _symbol
 from approach_render import COLORS, DPI, INK, LOCK, SUB, _cities, _field, _interval, _png, _ray, _region
 from approach_time_render import HALO, _axes, _block, _label, _trace
 
@@ -42,9 +43,9 @@ def _markers(ax, rows, radius, project):
             avoid.extend(_ray(a) for a in np.unique(track["azimuth"][:-1:2]))
             ax.plot(x[0], y[0], "o", ms=9, color=color, mec="white", mew=1.45, zorder=17)
         else:
-            ax.text(*(ray*radius*.98), _symbol(row), size=10, weight="bold", ha="center", va="center",
+            ax.text(*(ray*radius*.98), _symbol(row), size=8.5, weight="bold", ha="center", va="center",
                     color=fg, bbox=dict(fc=color, ec="white", lw=1.1, boxstyle="circle,pad=.26"), zorder=18)
-        label = f"{sector:02} · {axis:03}°\n{row['height']:g} м"
+        label = f"{sector:02} · {axis:03}°\n{sector_direction(sector)} · {row['height']:g} м"
         ax.text(*(ray*radius*1.139), label, color=fg, weight="bold", ha="center", va="center",
                 size=11.1, linespacing=1.32, zorder=17,
                 bbox=dict(boxstyle="round,pad=.33", fc=color, ec="white", lw=1.25))
@@ -65,7 +66,6 @@ def _legend(fig, y, causes, layers):
         _label(fig, .28+(i % 3)*3.57, y+.74+.33*(i//3),
                f"{symbol}   {description}", 11.4, bold=True, width=3.36)
     footer = fig.get_figheight()-.24
-    _label(fig, .28, footer, "Связность по модели не подтверждает возможность полёта.", 11.4, SUB)
     _label(fig, RIGHT, footer, "Основа Natural Earth" if layers else "Без фоновых слоёв",
            10, SUB, align="right")
 
@@ -73,18 +73,17 @@ def _legend(fig, y, causes, layers):
 def render_overview(cube, lat, lon, name, subtitle, prefs, rows):
     """Plot only the selected complete chains. No inferred line for a failed search."""
     selected = [r for r in rows if r["selected"]]
-    absent = {r["code"] for r in selected if r["track"] is None}
+    absent = {interval_code(r) for r in selected if r["track"] is None}
     causes = [key for key in CODES if key in absent]
     with LOCK:
         fig = Figure(figsize=(WIDTH, 14.44+.33*((len(causes)+2)//3)), dpi=DPI, facecolor="white")
         FigureCanvasAgg(fig)
-        _label(fig, .28, .34, "Связность по направлениям", 20, bold=True)
+        _label(fig, .28, .34, "Путь до центра по секторам", 20, bold=True)
         _label(fig, RIGHT, .34, " ".join(name.split())[:42], 17, bold=True, width=4.05, align="right")
         _label(fig, .28, .76, subtitle, 12.5, SUB, width=8.2)
-        _label(fig, RIGHT, .76, "Не для навигации", 12, "#A2420C", bold=True, align="right")
-        _label(fig, .28, 1.14, "У края — сектор, азимут и высота входа над землёй.", 12.7, bold=True)
+        _label(fig, .28, 1.14, "В каждом секторе один пример. Азимут от центра, высота над землёй.", 12.7, bold=True, width=8.15)
         _label(fig, RIGHT, 1.14, f"{prefs.radius:g} км    •    {prefs.speed:g} км/ч", 12.5, align="right")
-        for x, (color, text) in zip((.28, 3.13, 6.5, 8.86), STATUS.values()):
+        for x, (color, text) in zip((.28, 3.15, 6.50, 9.04), STATUS.values()):
             _block(fig, x, 1.41, .22, .22, color)
             _label(fig, x+.32, 1.52, text, 12.2, bold=True)
         ax = _axes(fig, .28, 1.81, 10.64, 10.64)
@@ -93,10 +92,10 @@ def render_overview(cube, lat, lon, name, subtitle, prefs, rows):
         step = _background(ax, cube)
         avoid = _markers(ax, selected, radius, project)
         _cities(ax, bbox, project, radius, avoid)
-        detail = ("На линии жёлтым отмечены участки со средним сигналом." if not absent else
-                  "Жёлтый на линии — средний сигнал. Знак у края — причина отсутствия связи.")
+        detail = ("Жёлтые участки линии — значения в заданном диапазоне." if not absent else
+                  "Жёлтый — участок в заданном диапазоне. Знак у края — причина остановки или пропуска.")
         if all(r["track"] is None for r in selected):
-            detail = "Нет подтверждённых цепочек. У края отмечены ведущие причины."
+            detail = "Для этих высот линий нет. У края показаны причины остановки или пропуска."
         _label(fig, .28, 12.73, detail, 11.7, width=8.52)
         _label(fig, RIGHT, 12.73, f"Кольца через {step} км", 11.7, SUB, align="right")
         _label(fig, .28, 13.14, f"Фон на старте   ·   {cube.heights[cube.selected]:g} м над землёй", 13, bold=True)

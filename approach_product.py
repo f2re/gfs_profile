@@ -17,7 +17,7 @@ from gfs_core import GfsProfileError, snap_to_gfs_grid, validate_lead
 GEOD = Geod(ellps="WGS84")
 RANK = {"na": 0, "red": 1, "gray": 2, "yellow": 3, "green": 4}
 COLUMN_ONLY = set(HAZARDS) - {"turbulence", "icing"}
-METHOD = "approach_v4"
+METHOD = "approach_v5"
 
 
 @dataclass(frozen=True)
@@ -102,6 +102,7 @@ def diagnose(geometry, profiles, heights, prefs):
     if len(profiles) != len(geometry):
         raise GfsProfileError("Получены не все точки подлёта.")
     enabled = (LIMITS.keys() | HAZARDS.keys()) - set(prefs.disabled)
+    aloft = prefs.aloft()
     applicable = {True: enabled - {"turbulence"}, False: enabled - COLUMN_ONLY - {"ceiling"}}
     for point, profile in zip(geometry, profiles):
         if len(profile) != len(heights):
@@ -109,7 +110,7 @@ def diagnose(geometry, profiles, heights, prefs):
         for height, sample in zip(heights, profile):
             head, cross = wind_components(sample["u"], sample["v"], point["course_deg"])
             values = dict(head=head, cross=cross, ceiling=sample["ceiling_m"], temp=sample["temp_c"])
-            color, reasons, missing = classify(values, sample["hazards"], prefs)
+            color, reasons, missing = classify(values, sample["hazards"], prefs if height == 10 else aloft)
             if not applicable[height == 10]:
                 color, reasons, missing = "na", (), ()
             rows.append({**sample, **point, "height_m": height, "head_ms": head, "cross_ms": cross,
@@ -194,7 +195,9 @@ def _summary(cube, name, lat, lon, prefs, subtitle, timing="", rows=None):
         return f"{value:.{digits}f} {unit}".replace(".", ",")
     ceiling = center["ceiling_m"]
     base = "нет потолка" if ceiling == math.inf else fmt(ceiling, "м")
-    center_lines.append(f"В центре • ВНГО {base} • видимость {fmt(center.get('vis_m'), 'м')}")
+    ground = [HAZARDS[k] for k in ("fog", "mist", "blizzard") if center["hazards"].get(k)]
+    context = f"В центре у земли • ВНГО {base} • видимость {fmt(center.get('vis_m'), 'м')}"
+    center_lines.append(" • ".join([context, *ground]) if h or rows else context)
     if h:
         row = cube.axis[h]
         ice = {True: "есть", False: "нет"}.get(row["hazards"].get("icing"), "н/д")
@@ -207,20 +210,15 @@ def _summary(cube, name, lat, lon, prefs, subtitle, timing="", rows=None):
     if rows:
         # Keep the timed comparison separate from the instantaneous map.
         lines.extend([f"Радиус {prefs.radius} км • шаг 10 км", timing])
-        if any(r["status"] != "unknown" for r in rows):
-            lines.append("Высот со связью из 20 • по секторам")
-            for first in range(0, 12, 4):
-                lines.append("    ".join(f"{i+1:02} · {sum(r['track'] is not None for r in rows[20*i:20*i+20])}"
-                                         for i in range(first, first+4)))
-        lines.extend([f"На старте • срез {cube.heights[h]} м над землёй", *center_lines])
+        lines.extend(["\nПогода на исходный срок GFS", *center_lines])
     else:
         lines.extend(center_lines)
         if h == 0:
-            lines.append("Приземный срез • связность не оценивается.")
+            lines.append("На 10 м показана только погода у земли.")
         else:
             status = cube.paths[:, h]
-            lines.append("Связность от края до центра на высоте карты")
-            for code, title in ((2, "Только 🔴"), (1, "С участками 🟡"), (0, "Разрыв по сетке"), (3, "Нет оценки")):
+            lines.append("Путь до центра на высоте карты · номера секторов")
+            for code, title in ((2, "Без срабатываний"), (1, "С жёлтыми участками"), (0, "Путь не найден"), (3, "Нет оценки")):
                 group = np.flatnonzero(status == code)
                 if group.size:
                     lines.append(title + " • " + " ".join(f"{s+1:02}" for s in group))
@@ -230,7 +228,6 @@ def _summary(cube, name, lat, lon, prefs, subtitle, timing="", rows=None):
         lines.append("Отключено • " + ", ".join(prefs.disabled))
     if timing and not rows:
         lines.append(timing)
-    lines.append("Связность по модели не подтверждает возможность полёта.")
     return "\n".join(lines)
 
 
@@ -260,12 +257,13 @@ def _bundle(cube, viewer, run_dt, lead, prefs, source, cancel_event=None, *, tra
                          "azimuth_deg from center, height_m AGL, head_ms positive for headwinds\n"
                          "green=strong signal, yellow=intermediate, red=no trigger, gray=unknown, na=inapplicable\n"
                          "matrix.csv: 12 axes x 20 initial heights. Reason codes describe model signals.\n"
-                         "Interval: last failed step or first yellow step. sections/NN: selected start for that axis.\n"
+                         "interval_code: cause at failed step, data gap or first yellow step. sections/NN: selected start for that axis.\n"
+                         "Ceiling, fog, mist and blizzard are context only for tracks, including the final segment.\n"
                          "cells.csv: 10 m icing = CFRZR, ceiling_m and surface fields apply to the column.\n"
                          "time_section: UTC at each ring, level_agl_m = vertical sample, height = chain AGL.\n"
                          "severity = incoming segment (0 no trigger, 1 intermediate). 1st repeats 2nd.\n"
                          "Icing/turbulence and SFIP = maximum, ceiling and visibility = minimum over bounding times.\n"
-                         f"{timing}\nМодельная диагностика. Не для навигации.")
+                         f"{timing}")
         with archive.open("cells.csv", "w") as binary, TextIOWrapper(binary, "utf-8-sig", newline="") as stream:
             writer = csv.writer(stream, delimiter=";")
             weather = cube.weather or {}
@@ -302,7 +300,7 @@ def calculate_approach(lat, lon, lead, name, prefs, progress=None, run=None, can
     points = [(p["lat"], p["lon"]) for p in geometry]
     run_dt, profiles = fetch_approach(points, lead, progress=progress, run=run, cancel_event=cancel_event)
     if progress:
-        progress({"stage": "map_done", "message": "Считаю площади и проверяю связность по высотам…"})
+        progress({"stage": "map_done", "message": "Проверяю путь до центра на каждой высоте…"})
     cube = evaluate_sectors(geometry, profiles, HEIGHTS, prefs, cancel_event)
     track, timing, rows = None, "", None
     if prefs.timed:
@@ -349,9 +347,12 @@ def build_approach(lat, lon, lead, name, platform, user_id, progress=None, run=N
         matrix_png, comparison_png = render_matrix(rows, name, subtitle, prefs)
         overview_png = render_overview(cube, lat, lon, name, subtitle, prefs, rows)
         matrix_data = matrix_csv(rows, valid, prefs)
-    if track is not None:
+    if rows and track is not None:
+        from approach_matrix import LABEL, detail
         from approach_time_render import render_time
-        time_png = render_time(cube, lat, lon, name, subtitle, track)
+        focus = next(r for r in rows if r["focus"])
+        time_png = render_time(cube, lat, lon, name, subtitle, track,
+                               note=detail(focus, prefs) or LABEL[focus["status"]])
     source = "NOAA/NCEP GFS 0.25 NOMADS"
     data = export_csv(cube.axis, run_dt, lead, prefs, source, cube=cube)
     if rows:
@@ -361,7 +362,7 @@ def build_approach(lat, lon, lead, name, platform, user_id, progress=None, run=N
     if progress:
         progress({"stage": "viewer", "message": "Собираю интерактивную карту и таблицу всех ячеек…"})
     viewer = viewer_html(cube, lat, lon, name, subtitle, settings=prefs.parameters(), time_png=time_png,
-                         timing=timing, rows=rows)
+                         timing=timing, rows=rows, prefs=prefs)
     bundle = _bundle(cube, viewer, run_dt, lead, prefs, source, cancel_event,
                      track=track, time_png=time_png, timing=timing, rows=rows, attachments=attachments)
     return ApproachResult(_summary(cube, name, lat, lon, prefs, subtitle, timing, rows), chart, sections,

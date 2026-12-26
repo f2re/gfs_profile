@@ -20,6 +20,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from approach_settings import HAZARDS, LIMITS, operator_settings
 from gfs_core import GfsProfileError
 from .approach import error_message
+from .location_history import point_by_id, recent_points, remember_point
 from .mini_launch import public_base
 from .platform_config import max_status, telegram_status
 
@@ -66,7 +67,7 @@ def make_result(point, lead, prefs, progress, cancel):
     cube, rows, _, _, run, valid, name, _ = calculate_approach(
         point["lat"], point["lon"], lead, point["label"], prefs, progress, cancel_event=cancel)
     progress({"message": "Формирую карту и разрезы…"})
-    data = mobile_data(cube, rows, **point)
+    data = mobile_data(cube, rows, prefs=prefs, **point)
     data.update(name=name, run=run.isoformat(), valid=valid.isoformat(), lead=lead, prefs=asdict(prefs))
     return gzip.compress(json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode(), 4)
 
@@ -141,7 +142,8 @@ class MiniApp:
         job = self.jobs.get(owner)
         if action == "init":
             prefs = await asyncio.to_thread(operator_settings, *owner)
-            return dict(prefs=asdict(prefs), leads=self.router.deps.leads(), start=start,
+            recent = await asyncio.to_thread(recent_points, self.router, *owner, limit=10)
+            return dict(prefs=asdict(prefs), recent=recent, leads=self.router.deps.leads(), start=start,
                         hazards=HAZARDS, limits=LIMITS, active=job.id if job and job.state=="running" else None)
         if action == "find":
             query = body.get("query")
@@ -159,12 +161,24 @@ class MiniApp:
             if type(lead) is not int or lead not in self.router.deps.leads():
                 raise HTTPException(422, "Выберите срок GFS.")
             try:
-                point = parse_point(body.get("point"))
+                if "recent_id" in body:
+                    key = body["recent_id"]
+                    if not isinstance(key, str) or not key or len(key) > 64:
+                        raise ValueError
+                    saved = await asyncio.to_thread(point_by_id, self.router, *owner, key)
+                    if saved is None:
+                        raise HTTPException(404, "Точка удалена. Выберите другую или введите город.")
+                    point = dict(lat=saved.lat, lon=saved.lon, label=saved.label)
+                else:
+                    point = parse_point(body.get("point"))
             except (ValueError, TypeError):
                 raise HTTPException(422, "Проверьте координаты.") from None
             edits = body.get("settings", "")
             if not isinstance(edits, str) or len(edits)>1024:
                 raise HTTPException(422, "Проверьте параметры.")
+            # Resolving a history ID yields to the event loop. Recheck before reserving a slot.
+            if owner in self.jobs and self.jobs[owner].state == "running":
+                raise HTTPException(409, "Расчёт уже выполняется.")
             if owner not in self.jobs and len(self.jobs) >= 16:
                 completed = [(j.finished, key) for key, j in self.jobs.items() if j.finished]
                 if not completed:
@@ -176,6 +190,10 @@ class MiniApp:
                 if any(item.lower().startswith("timed=") for item in edits.split()):
                     raise ValueError("Режим расчёта задаётся в боте.")
                 prefs = await asyncio.to_thread(operator_settings, *owner, edits)
+                # A confirmed location remains available even if NOMADS subsequently fails.
+                remembered = await asyncio.to_thread(remember_point, self.router, *owner,
+                                                     saved if "recent_id" in body else point)
+                recent = await asyncio.to_thread(recent_points, self.router, *owner, limit=10)
             except ValueError as exc:
                 self.jobs.pop(owner, None)
                 raise HTTPException(422, str(exc)) from None
@@ -183,7 +201,7 @@ class MiniApp:
                 self.jobs.pop(owner, None)
                 raise
             job.task = asyncio.create_task(self.work(owner, job, point, lead, prefs.edit("timed=on")))
-            return {"id": job.id}
+            return {"id": job.id, "recent": recent, "remembered": remembered}
         if not job or job.id != body.get("id"):
             raise HTTPException(404, "Результат устарел. Повторите расчёт.")
         if action == "cancel" and job.state == "running":

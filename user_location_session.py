@@ -3,6 +3,7 @@ from __future__ import annotations
 """Compatibility facade for persistent Telegram locations."""
 
 import re
+from collections import Counter
 from dataclasses import dataclass
 
 from geocode import GeoPoint
@@ -105,6 +106,18 @@ def recent_location_button_label(
     return RECENT_LOCATION_PREFIX + _truncate_label(label, max_chars)
 
 
+def recent_location_button_labels(
+    points: list[GeoPoint], max_chars: int = RECENT_LOCATION_BUTTON_CHARS,
+) -> list[str]:
+    """Avoid ambiguous Telegram replies for homonyms and truncated names."""
+    labels = [recent_location_button_label(point, max_chars) for point in points]
+    counts = Counter(labels)
+    return [
+        label if counts[label] == 1 else f"{RECENT_LOCATION_PREFIX}{point.lat:.4f}, {point.lon:.4f}"
+        for label, point in zip(labels, points)
+    ]
+
+
 def _candidate_button_texts(value: str) -> list[str]:
     values = [value]
     legacy_match = LEGACY_RECENT_LOCATION_INDEX_RE.match(value)
@@ -122,8 +135,11 @@ def match_recent_location_button(user_id: int, text: str) -> GeoPoint | None:
     if not value.startswith(RECENT_LOCATION_PREFIX):
         return None
     candidates = _candidate_button_texts(value)
-    for point in get_recent_locations(user_id):
+    points = get_recent_locations(user_id)
+    matches = []
+    for point, current in zip(points, recent_location_button_labels(points)):
         labels = {
+            current,
             recent_location_button_label(point),
             recent_location_button_label(point, max_chars=28),
         }
@@ -135,5 +151,5 @@ def match_recent_location_button(user_id: int, text: str) -> GeoPoint | None:
             for candidate in candidates
         )
         if any(label in candidates for label in labels):
-            return point
-    return None
+            matches.append(point)
+    return matches[0] if len(matches) == 1 else None

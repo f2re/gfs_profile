@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from geocode import GeoPoint
+from user_location_session import RECENT_LOCATION_PREFIX, recent_location_button_labels
 
 from .callback_codec import CallbackCodecError, decode_callback, encode_callback
 from .contracts import MessengerGateway, NormalizedEvent, UiButton, UiKeyboard
@@ -114,6 +115,9 @@ class SettingsMessengerRouter(RouteMessengerRouter):
     def _sync_locations_from_recipes(self, event: NormalizedEvent) -> None:
         """One-way migration for recipes created before location-store support."""
 
+        if self.locations.recipes_migrated(event.platform, event.user_id):
+            return
+        migrated = True
         recipes = self.recipes.list(event.platform, event.user_id, limit=100)
         for recipe in sorted(recipes, key=lambda item: (item.last_success_at, item.recipe_id)):
             try:
@@ -143,6 +147,7 @@ class SettingsMessengerRouter(RouteMessengerRouter):
                         used_at=recipe.last_success_at,
                     )
             except Exception:
+                migrated = False
                 LOG.exception("Could not migrate recipe location")
 
         if self.locations.active(event.platform, event.user_id) is None:
@@ -158,7 +163,10 @@ class SettingsMessengerRouter(RouteMessengerRouter):
                         used_at=latest.last_success_at,
                     )
                 except Exception:
+                    migrated = False
                     LOG.exception("Could not bootstrap active location")
+        if migrated and isinstance(self.recipes, SettingsRecipeStore):
+            self.locations.mark_recipes_migrated(event.platform, event.user_id)
 
     def _settings_text(self, event: NormalizedEvent) -> str:
         self._sync_locations_from_recipes(event)
@@ -307,8 +315,9 @@ class SettingsMessengerRouter(RouteMessengerRouter):
             )
             return
         rows = [
-            [UiButton(("✓ " if item.active else "") + item.label[:54], "callback", encode_callback("settings", "loc", item.location_id))]
-            for item in items
+            [UiButton(("✓ " if item.active else "") + label.removeprefix(RECENT_LOCATION_PREFIX),
+                      "callback", encode_callback("settings", "loc", item.location_id))]
+            for item, label in zip(items, recent_location_button_labels(items, max_chars=54))
         ]
         rows.append([UiButton("⬅️ Настройки", "callback", encode_callback("settings", "back"))])
         await gateway.send_text(event.chat_id, prefix + "📍 Выберите основную точку:", keyboard=menu_keyboard(rows))

@@ -69,6 +69,62 @@ class TelegramMenuNavigationTests(unittest.IsolatedAsyncioTestCase):
             pass
         return query
 
+    async def test_switch_point_from_each_product_after_home_callback(self):
+        """Telegram callback messages are authored by the bot, not the user."""
+        self.message.from_user = SimpleNamespace(id=900, is_bot=True)
+        point = GeoPoint(55.75, 37.62, "Москва", "test")
+        telegram_user_state.remember_location(42, point)
+        for product in ("profile", "aero", "windgram", "cloudgram", "map", "meteogram"):
+            with self.subTest(product=product):
+                await self.press("home:" + product)
+                if product == "meteogram":
+                    await self.press("personal:edit:meteogram")
+                    self.assertEqual(self.context.user_data["meteogram_wizard"]["step"], "type")
+                    await self.press("meteo:point")
+                    self.assertEqual(self.context.user_data["meteogram_wizard"]["step"], "point")
+                elif product == "profile":
+                    await self.press("personal:profile:point")
+                else:
+                    await self.press("wiz:point")
+                    self.assertEqual(self.context.user_data["product_wizard"]["step"], "await_point")
+                markup = self.message.reply_text.await_args.kwargs["reply_markup"]
+                self.assertIn("🕘 Москва", [b.text for row in markup.keyboard for b in row])
+
+    async def test_active_point_can_start_first_meteogram(self):
+        telegram_user_state.remember_location(42, GeoPoint(55.75, 37.62, "Москва", "test"))
+        query = await self.press("home:meteogram")
+        markup = query.edit_message_text.await_args.kwargs["reply_markup"]
+        from messenger.contracts import CommonProductResult
+        result = CommonProductResult("meteogram", "Готово", [], {})
+        with (patch("telegram_meteogram_common.build_meteogram_product_result", return_value=result) as build,
+              patch("telegram_meteogram.record_request_start"), patch("telegram_meteogram.record_request_finish")):
+            await self.press(markup.inline_keyboard[0][0].callback_data)
+            build.assert_called_once()
+            self.assertEqual(build.call_args.args[0].label, "Москва")
+            self.assertEqual(telegram_user_state.get_product_preference(42, "meteogram").success_count, 1)
+
+    async def test_saved_route_edit_opens_settings_and_restart_offers_recent_points(self):
+        import telegram_route
+
+        origin = {"lat": 55.75, "lon": 37.62, "label": "Москва", "source": "test"}
+        destination = {"lat": 56.86, "lon": 35.91, "label": "Тверь", "source": "test"}
+        telegram_user_state.remember_location(42, destination)
+        telegram_user_state.record_product_success(42, "route", {
+            "origin": origin, "destination": destination, "lead": 24, "speed": 300,
+            "mode": "simple", "spatial_step": 50,
+        }, origin)
+        await self.press("home:route")
+        await self.press("personal:edit:route")
+        self.assertEqual(self.context.user_data[telegram_route.ROUTE_SESSION_KEY]["step"], "settings")
+        with patch.object(telegram_route, "record_telegram_user"):
+            query = await self.press("route:restart")
+        markup = query.edit_message_text.await_args.kwargs["reply_markup"]
+        data = next(b.callback_data for row in markup.inline_keyboard for b in row if "Тверь" in b.text)
+        with patch.object(telegram_route, "record_telegram_user"):
+            await self.press(data)
+        state = self.context.user_data[telegram_route.ROUTE_SESSION_KEY]
+        self.assertEqual(state["origin"]["label"], "Тверь")
+
     async def test_menu_button_leaves_all_old_wizards(self):
         stale = {key: {"step": "await_point"} for key in (
             "product_wizard", "pending_profile", "meteogram_wizard", "route_profile_wizard",

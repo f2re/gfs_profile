@@ -17,7 +17,7 @@ from gfs_core import GfsProfileError
 COLUMN = ("cb", "showers", "thunder", "severe")
 LABELS = tuple(value[0] for value in LIMITS.values()) + tuple(HAZARDS.values())
 _BITS = {label: 1 << i for i, label in enumerate(LABELS)}
-PATH_NAMES = ("разрыв", "с жёлтым", "только красный", "нет оценки")
+PATH_NAMES = ("путь не найден", "до центра с жёлтыми участками", "до центра без срабатываний", "нет оценки")
 
 
 @dataclass
@@ -120,6 +120,7 @@ def _link_checks(x, y, profiles, heights, prefs, cancel_event=None):
     v = np.full_like(u, np.nan)
     # Reuse classification for all non-directional criteria. Last row is unknown.
     no_wind = replace(prefs, disabled=tuple(set(prefs.disabled) | {"head", "cross"}))
+    aloft = no_wind.aloft()
     for idx, ((lat, lon), col) in enumerate(nodes.items()):
         lookup[round(lat * 4) + 360, round(lon * 4) % 1440] = idx
         flags = col[0]["hazards"]
@@ -128,7 +129,7 @@ def _link_checks(x, y, profiles, heights, prefs, cancel_event=None):
         for h, row in enumerate(col):
             u[idx, h], v[idx, h] = row["u"], row["v"]
             values = {"temp": row["temp_c"], "ceiling": row["ceiling_m"]}
-            color, _, missing = classify(values, row["hazards"], no_wind)
+            color, _, missing = classify(values, row["hazards"], no_wind if heights[h] == 10 else aloft)
             stationary[idx, h] = max(column, 3 if color == "green" else 2 if missing
                                      else 1 if color == "yellow" else 0)
     links = {}

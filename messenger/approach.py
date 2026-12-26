@@ -215,7 +215,7 @@ class ApproachJobs:
             with TemporaryDirectory(prefix="gfs-approach-") as folder:
                 if result.matrix_png:
                     media = (
-                        ("matrix.png", result.matrix_png, "Высоты входа • рамка связывает ячейку с разрезом сектора"),
+                        ("matrix.png", result.matrix_png, "Столбец — сектор, строка — высота входа. В ячейке — причина и участок в км от центра."),
                         ("overview.png", result.overview_png, "12 направлений • фон на старте, линии с учётом времени"),
                         ("comparison.png", result.comparison_png, "Разрезы по времени • облачность, обледенение, болтанка, ВНГО"),
                         *([("time_section.png", result.time_png, "Подробно • выбранный сектор и высота")] if pack else []),
@@ -223,10 +223,10 @@ class ApproachJobs:
                     )
                 else:
                     media = (
-                        ("time_section.png", result.time_png, "⏱ По времени • не для навигации"),
+                        ("time_section.png", result.time_png, "⏱ Высота и погода по времени UTC"),
                         ("approach.png", result.map_png, "🧭 Подлёт · 🟢 сильный сигнал · 🟡 средний · 🔴 без срабатываний"),
                         ("approach_sections.png", result.sections_png, "Разрезы по азимутам · высота над землёй"),
-                        ("approach.csv", result.csv_bytes, "CSV · оси, доли цветов в секторах и связность"),
+                        ("approach.csv", result.csv_bytes, "CSV · погода по осям, доли площади и путь до центра"),
                     )
                 for name, data, caption in (*media,
                     ("approach.zip", result.bundle, "Карта по высотам и все ячейки · распакуйте ZIP и откройте approach.html"),

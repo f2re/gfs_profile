@@ -43,7 +43,7 @@ from telegram_user_state import (
     save_product_selection,
     set_active_location,
 )
-from user_location_session import remember_location_without_activation
+from user_location_session import RECENT_LOCATION_PREFIX, recent_location_button_labels, remember_location_without_activation
 
 _PENDING_WIZARD_STATE: ContextVar[dict[str, Any] | None] = ContextVar(
     "telegram_personal_pending_wizard_state",
@@ -354,12 +354,13 @@ def _locations_text(user_id: int) -> str:
 def _locations_keyboard(user_id: int) -> InlineKeyboardMarkup:
     active = get_active_location(user_id)
     rows = []
-    for item in get_recent_locations(user_id, 10):
+    points = get_recent_locations(user_id, 10)
+    for item, label in zip(points, recent_location_button_labels(points, max_chars=54)):
         marker = "✓ " if active and item.location_id == active.location_id else ""
         rows.append(
             [
                 InlineKeyboardButton(
-                    (marker + item.label)[:58],
+                    marker + label.removeprefix(RECENT_LOCATION_PREFIX),
                     callback_data=f"prefs:location:{item.location_id}",
                 )
             ]
@@ -424,9 +425,16 @@ def _quick_card(preference: ProductPreference) -> tuple[str, InlineKeyboardMarku
     text = f"{PRODUCT_ICONS.get(preference.product, '🌦️')} {_summary(preference)}"
     if point:
         text += "\n" + _point_line(point)
+    run_action = "personal:meteogram:run" if preference.product == "meteogram" else f"quick:{preference.product}"
+    point_rows = []
+    if preference.product == "meteogram":
+        point_rows.append([InlineKeyboardButton("📍 Другая точка", callback_data="meteo:point")])
+    elif preference.product == "route":
+        point_rows.append([InlineKeyboardButton("↩ Другой маршрут", callback_data="personal:route:change")])
     keyboard = InlineKeyboardMarkup(
         [
-            [InlineKeyboardButton("▶️ Построить", callback_data=f"quick:{preference.product}")],
+            [InlineKeyboardButton("▶️ Построить", callback_data=run_action)],
+            *point_rows,
             [
                 InlineKeyboardButton("⚙️ Изменить", callback_data=f"personal:edit:{preference.product}"),
                 InlineKeyboardButton("🏠 Меню", callback_data="prefs:home"),
@@ -524,10 +532,10 @@ def _patch_external_modules() -> None:
     import telegram_route
 
     if not getattr(telegram_meteogram, "_PERSISTENT_PREFERENCES_PATCHED", False):
-        original_run = telegram_meteogram._run_product
+        original_meteogram_run = telegram_meteogram._run_product
 
         async def run_meteogram(message, point, request, user=None, *, output_format="png"):
-            result = await original_run(
+            result = await original_meteogram_run(
                 message,
                 point,
                 request,
@@ -553,11 +561,11 @@ def _patch_external_modules() -> None:
                     )
             return result
 
-        original_callback = telegram_meteogram.meteogram_callback
+        original_meteogram_callback = telegram_meteogram.meteogram_callback
 
         async def meteogram_callback(update, context):
             try:
-                await original_callback(update, context)
+                await original_meteogram_callback(update, context)
             finally:
                 state = context.user_data.get(telegram_meteogram.SESSION_KEY)
                 if (
@@ -582,10 +590,10 @@ def _patch_external_modules() -> None:
         telegram_meteogram._PERSISTENT_PREFERENCES_PATCHED = True
 
     if not getattr(telegram_route, "_PERSISTENT_PREFERENCES_PATCHED", False):
-        original_run = telegram_route.run_route_product
+        original_route_run = telegram_route.run_route_product
 
         async def run_route(message, origin, destination, parsed, user=None):
-            result = await original_run(message, origin, destination, parsed, user=user)
+            result = await original_route_run(message, origin, destination, parsed, user=user)
             if result is not False and not _is_scheduled_message(message):
                 user_id = int(
                     getattr(user, "id", 0)
@@ -608,11 +616,11 @@ def _patch_external_modules() -> None:
                     )
             return result
 
-        original_callback = telegram_route.route_callback
+        original_route_callback = telegram_route.route_callback
 
         async def route_callback(update, context):
             try:
-                await original_callback(update, context)
+                await original_route_callback(update, context)
             finally:
                 state = context.user_data.get(telegram_route.ROUTE_SESSION_KEY)
                 if isinstance(state, dict) and state.get("step") == "settings":
@@ -1038,17 +1046,25 @@ async def _edit_preference_card(update, context, namespace: dict[str, Any], pref
         )
         return
     if product == "meteogram" and point_payload:
-        context.user_data["personal_meteogram"] = {
-            "point": point_payload,
-            "params": dict(preference.params),
-        }
-        text, keyboard = _quick_card(preference)
-        await query.edit_message_text(text, reply_markup=keyboard)
+        import telegram_meteogram
+
+        context.user_data[telegram_meteogram.SESSION_KEY] = {"step": "type", "point": point_payload}
+        await query.edit_message_text(
+            f"📊 Метеограмма\n{_point_line(point_payload)}\nВыберите тип прогноза.",
+            reply_markup=telegram_meteogram._type_keyboard(),
+        )
         return
     if product == "route":
-        text, keyboard = _quick_card(preference)
-        await query.edit_message_text(text, reply_markup=keyboard)
-        return
+        import telegram_route
+
+        params = preference.params
+        if isinstance(params.get("origin"), dict) and isinstance(params.get("destination"), dict):
+            state = {**params, "step": "settings"}
+            context.user_data[telegram_route.ROUTE_SESSION_KEY] = state
+            await query.edit_message_text(
+                telegram_route.route_settings_text(state), reply_markup=telegram_route.route_settings_keyboard(state),
+            )
+            return
     await query.edit_message_text("Сохранённый вариант недоступен.", reply_markup=home_keyboard(preference.user_id))
 
 
@@ -1363,7 +1379,8 @@ def register(application, namespace: dict[str, Any]) -> None:
                 "mode": str(params.get("mode", "simple")),
                 "spatial_step": int(params.get("spatial_step", 50)),
             }
-            await query.edit_message_text("Введите новый маршрут через → или ->. Пример: Москва -> Санкт-Петербург")
+            await query.edit_message_text("Введите новый маршрут через → или ->. Пример: Москва -> Санкт-Петербург",
+                                          reply_markup=await telegram_route.route_point_keyboard(update))
             raise ApplicationHandlerStop
 
     application.add_handler(CommandHandler("settings", settings_command), group=-6)

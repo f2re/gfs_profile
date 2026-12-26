@@ -96,7 +96,8 @@ def install() -> None:
             "✈ Маршрутный профиль GFS\n\n"
             "Введите начало и конец через → или ->.\n"
             "Пример: Москва -> Санкт-Петербург\n\n"
-            "После этого выберите срок, скорость, режим и сетку."
+            "После этого выберите срок, скорость, режим и сетку.",
+            reply_markup=await telegram_route.route_point_keyboard(update),
         )
 
     async def execute_schedule(application, namespace: dict[str, Any], item) -> bool:

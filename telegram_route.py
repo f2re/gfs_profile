@@ -34,7 +34,7 @@ from route_profile_contract import (
 import route_profile_vertical_policy  # noqa: F401
 from route_profile_rendering import write_route_product_attachments
 from telegram_file_send import reply_png_file
-from user_location_session import remember_location
+from user_location_session import remember_location_without_activation as remember_location
 
 ROUTE_SESSION_KEY = "route_profile_wizard"
 RUN_RE = re.compile(r"\brun=(?P<date>\d{8})[/-]?(?P<cycle>00|06|12|18)\b", re.IGNORECASE)
@@ -326,6 +326,51 @@ async def run_route_product(message, origin: GeoPoint, destination: GeoPoint, pa
             csv_path.unlink(missing_ok=True)
 
 
+def _route_owner(update: Update) -> int:
+    user = int(getattr(update.effective_user, "id", 0) or 0)
+    chat = getattr(getattr(update, "effective_chat", None), "id", None)
+    return user if user > 0 and chat == user else 0
+
+
+async def route_point_keyboard(update: Update, *, origin: GeoPoint | None = None) -> InlineKeyboardMarkup:
+    """Resolve buttons by owned database ID so changing recent order is harmless."""
+    from messenger.location_history import recent_points
+
+    owner = _route_owner(update)
+    points = await asyncio.to_thread(recent_points, None, "telegram", owner) if owner else []
+    role, title = ("to", "Финиш") if origin else ("from", "Старт")
+    rows = []
+    for item in points:
+        if origin and (item["lat"], item["lon"]) == (origin.lat, origin.lon):
+            continue
+        label = item["label"][:36]
+        if sum(p["label"][:36] == label for p in points) > 1:
+            label = f"{item['lat']:.4f}, {item['lon']:.4f}"
+        rows.append([InlineKeyboardButton(f"🕘 {title} · {label}", callback_data=f"route:{role}:{item['id']}")])
+    rows.append([InlineKeyboardButton("✖️ Отмена", callback_data="route:cancel")])
+    return InlineKeyboardMarkup(rows)
+
+
+async def _add_route_point(update, context, state, point: GeoPoint) -> None:
+    query = update.callback_query
+    send = query.edit_message_text if query else update.effective_message.reply_text
+    owner = _route_owner(update)
+    if owner:
+        remember_location(owner, point)
+    if not state.get("origin"):
+        state["origin"] = _pack_point(point)
+        await send(f"Старт: {point.label}. Выберите финиш или отправьте город, координаты либо геолокацию.",
+                   reply_markup=await route_point_keyboard(update, origin=point))
+        return
+    origin = _unpack_point(state["origin"])
+    parsed = ParsedRouteRequest(origin.label, point.label, int(state["lead"]), int(state["speed"]),
+                                str(state["mode"]), spatial_step_km=int(state["spatial_step"]))
+    settings = _settings_state(origin, point, parsed)
+    text = route_settings_text(settings)
+    context.user_data[ROUTE_SESSION_KEY] = settings
+    await send(text, reply_markup=route_settings_keyboard(settings))
+
+
 async def route_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     record_telegram_user(update.effective_user)
     message = update.effective_message
@@ -341,7 +386,8 @@ async def route_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             "Примеры:\n"
             "Москва -> Санкт-Петербург\n"
             "55.75 37.62 -> 59.94 30.31\n\n"
-            "Далее выберите срок, скорость, режим и сетку 25/50/100 км."
+            "Далее выберите срок, скорость, режим и сетку 25/50/100 км.",
+            reply_markup=await route_point_keyboard(update),
         )
         return
     try:
@@ -368,9 +414,21 @@ async def route_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE)
         return
     record_telegram_user(update.effective_user)
     message = update.effective_message
-    if not message or not message.text:
+    if not message:
         return
     try:
+        location = getattr(message, "location", None)
+        if location:
+            point = GeoPoint(location.latitude, location.longitude,
+                             f"геолокация {location.latitude:.4f}, {location.longitude:.4f}", "telegram")
+            await _add_route_point(update, context, state, point)
+            raise ApplicationHandlerStop
+        if not message.text:
+            return
+        if state.get("origin") and not ROUTE_SPLIT_RE.search(message.text):
+            point = await _resolve_endpoint(message.text)
+            await _add_route_point(update, context, state, point)
+            raise ApplicationHandlerStop
         parsed = parse_route_request(message.text, default_lead=int(state.get("lead", 24)))
         origin, destination = await _resolve_route(parsed)
         user_id = int(getattr(update.effective_user, "id", 0) or 0)
@@ -379,6 +437,8 @@ async def route_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE)
         state = _settings_state(origin, destination, parsed)
         context.user_data[ROUTE_SESSION_KEY] = state
         await message.reply_text(route_settings_text(state), reply_markup=route_settings_keyboard(state))
+    except ApplicationHandlerStop:
+        raise
     except (ValueError, GeocodeError, GfsProfileError) as exc:
         await message.reply_text(f"Ошибка: {exc}\nПовторите маршрут: Москва -> Санкт-Петербург")
     except Exception as exc:
@@ -402,7 +462,25 @@ async def route_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         return
     if callback_data == "route:restart":
         context.user_data[ROUTE_SESSION_KEY] = {"step": "await_route", "lead": 24, "speed": ROUTE_DEFAULT_SPEED_KMH, "mode": "simple", "spatial_step": int(ROUTE_SPATIAL_STEP_KM)}
-        await query.edit_message_text("Введите новый маршрут через → или ->. Пример: Москва -> Санкт-Петербург")
+        await query.edit_message_text("Введите новый маршрут через → или ->. Пример: Москва -> Санкт-Петербург",
+                                      reply_markup=await route_point_keyboard(update))
+        return
+    if callback_data.startswith(("route:from:", "route:to:")):
+        from messenger.location_history import point_by_id
+
+        owner = _route_owner(update)
+        _, role, location_id = callback_data.split(":", 2)
+        point = await asyncio.to_thread(point_by_id, None, "telegram", owner, location_id) if owner else None
+        if (not point or not isinstance(state, dict) or state.get("step") != "await_route"
+                or context.user_data.get(ROUTE_SESSION_KEY) is not state
+                or bool(state.get("origin")) != (role == "to")):
+            await query.edit_message_text("Выбор устарел. Начните маршрут заново: /route")
+            return
+        try:
+            await _add_route_point(update, context, state, point)
+        except (ValueError, GfsProfileError) as exc:
+            await query.edit_message_text(f"Уточните пункт назначения: {exc}",
+                                          reply_markup=await route_point_keyboard(update, origin=_unpack_point(state["origin"])))
         return
     if not isinstance(state, dict) or state.get("step") != "settings":
         await query.edit_message_text("Сценарий маршрута устарел. Начните заново: /route", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🏠 Меню", callback_data="prefs:home")]]))
@@ -460,4 +538,4 @@ def register_route_handlers(application: Application, *, gfs_semaphore=None, geo
     _GEOCODE_SEMAPHORE = geocode_semaphore
     application.add_handler(CommandHandler("route", route_command), group=-2)
     application.add_handler(CallbackQueryHandler(route_callback, pattern=r"^route:"), group=-2)
-    application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, route_text_message), group=-2)
+    application.add_handler(MessageHandler((filters.TEXT & ~filters.COMMAND) | filters.LOCATION, route_text_message), group=-2)
