@@ -114,6 +114,18 @@ class IcingInputTests(unittest.TestCase):
         self.assertEqual(missing_index_fields(bad, RUN), ["CLWMR 850 mb"])
         self.assertTrue(missing_index_fields(index_text(), GfsRun("20261117", "12")))
 
+    def test_new_cloud_water_inventory_name(self):
+        index = index_text().replace(":CLWMR:", ":CLMR:")
+        self.assertEqual(missing_index_fields(index, RUN), [])
+        query = parse_qs(urlparse(icing_subset_url(RUN, 24, DEFAULT_ICING_BBOX, cloud_var="CLMR")).query)
+        self.assertIn("var_CLMR", query)
+        self.assertNotIn("var_CLWMR", query)
+        route = parse_qs(urlparse(icing_subset_url(RUN, 24, DEFAULT_ICING_BBOX)).query)
+        self.assertTrue({"var_CLWMR", "var_CLMR"} <= route.keys())
+        surface = icing_subset_url(RUN, 24, DEFAULT_ICING_BBOX, surface=True)
+        self.assertNotIn("var_CLMR", surface)
+        self.assertNotIn("var_CLWMR", surface)
+
     def test_index_requires_cloud_and_phase_fields_at_each_pressure_level(self):
         for variable in ("TCDC", "ICMR", "RWMR", "VVEL"):
             for pressure in (1000, 850, 300):

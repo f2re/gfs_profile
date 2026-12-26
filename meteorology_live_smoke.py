@@ -28,6 +28,19 @@ def main() -> int:
     run24 = latest_available_run_for_lead(24)
     print(f"GFS live smoke: run {run24.date} {run24.cycle}Z +24")
 
+    # Use the same regional request as the 300 km approach near St Petersburg.
+    from approach_data import HEIGHTS, fetch_approach
+    from approach_sectors import sector_geometry
+    points = [(p["lat"], p["lon"]) for p in sector_geometry(59.94, 30.31, 300)]
+    stamp, columns = fetch_approach(points, 24, run=run24, progress=lambda info: print(info["message"]))
+    _require(stamp == run24.run_datetime_utc and len(columns) == len(points),
+             "Подлёт +24 — неверный цикл или неполное покрытие сектора")
+    _require(all(len(column) == len(HEIGHTS) for column in columns), "Подлёт +24 — неполный профиль")
+    for field in ("u", "v", "temp_c", "cloud_pct", "lwc_gm3"):
+        _require(any(row[field] is not None for col in columns for row in col[1:]),
+                 f"Подлёт +24 — нет высотного поля {field}")
+    print(f"Approach +24: {len(columns)} columns, {len(HEIGHTS)} heights")
+
     diagnostic = build_diagnostic_profile(
         run24,
         24,
