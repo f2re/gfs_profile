@@ -13,6 +13,7 @@
 <button id="edit" disabled><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M1 6H19M1 14H19"/><circle cx="7" cy="6" r="2.4" fill="white"/><circle cx="14" cy="14" r="2.4" fill="white"/></svg>Параметры</button>
 </header>
 <div id="info" role="status">Подключение к боту…</div>
+<div id="save-warning" role="status"></div>
 <div id="view" hidden>
 <nav><button data-tab="map">Карта</button><button data-tab="cut">Разрез</button><button data-tab="grid">Таблица</button></nav>
 <div class="pair choices">
@@ -52,7 +53,11 @@
 <h2>Параметры <button id="back" type="button" aria-label="Закрыть">✕</button></h2>
 <label for="query">Город или координаты</label>
 <div id="search"><input id="query" placeholder="Москва или 55.75 37.62" maxlength="150" aria-label="Город или координаты" required><button id="find" type="button">Найти</button></div>
-<div id="places"></div><p id="coords"></p>
+<div id="places"></div><p id="coords" aria-live="polite"></p>
+<div id="history" hidden>
+<div class="history-heading"><b>Недавние точки</b><button type="button" id="more-points" aria-expanded="false">Все</button></div>
+<div id="recent"></div>
+</div>
 <div class="pair">
 <label>Срок GFS<select id="lead"></select></label>
 <label>Радиус, км<input id="radius" type="number" inputmode="numeric" required min="50" max="500" step="10"></label>

@@ -72,7 +72,23 @@ function parameters(){
  for(const k of Object.keys({...config.limits,...config.hazards}))values.push(k+'='+(el('use-'+k).checked?'on':'off'));
  return values.join(' ');
 }
+function showRecent(items=[],expanded=false){
+ const box=el('recent'),more=el('more-points');
+ el('history').hidden=!items.length;box.replaceChildren();
+ more.hidden=items.length<=4;more.setAttribute('aria-expanded',String(expanded));
+ more.textContent=expanded?'Свернуть':'Все ('+items.length+')';
+ more.onclick=()=>showRecent(items,!expanded);
+ for(const p of items.slice(0,expanded?10:4)){
+  const b=document.createElement('button'),title=document.createElement('span'),coord=document.createElement('span');
+  b.type='button';title.textContent=p.label;coord.textContent=p.lat.toFixed(4)+'°, '+p.lon.toFixed(4)+'°';
+  b.append(title,coord);b.dataset.id=p.id;b.setAttribute('aria-pressed',String(p.id===point?.id));
+  b.onclick=()=>{choosePoint(p);if(expanded)showRecent(items,false)};
+  box.append(b);
+ }
+}
 function choosePoint(p){
+ finding++;
+ for(const b of el('recent').children)b.setAttribute('aria-pressed',String(p.id===b.dataset.id));
  point=p;el('query').value=p.label||[p.lat,p.lon].join(' ');
  text('coords',p.lat.toFixed(4)+'°  ·  '+p.lon.toFixed(4)+'°');
  text('places','');text('error','');
@@ -89,6 +105,7 @@ function edit(){
 el('edit').onclick=edit;
 el('back').onclick=()=>el('sheet').close();
 el('query').oninput=()=>{
+ for(const b of el('recent').children)b.setAttribute('aria-pressed','false');
  finding++;point=null;text('coords','');text('places','');text('error','');
 };
 async function find(){
@@ -115,7 +132,10 @@ el('params').onsubmit=async e=>{
  e.preventDefault();el('run').disabled=true;
  try{
   if(!point&&!await find())return;
-  const reply=await api('calculate',{point,lead:+el('lead').value,settings:parameters()});
+  const selected=point.id?{recent_id:point.id}:{point};
+  const reply=await api('calculate',{...selected,lead:+el('lead').value,settings:parameters()});
+  showRecent(reply.recent);
+  text('save-warning',reply.remembered===false?'Не удалось сохранить точку в истории.':'');
   el('sheet').close();await waitJob(reply.id);
  }catch(err){text('error',err.message)}
  finally{el('run').disabled=false}
@@ -182,8 +202,8 @@ function select(r){
  el('sector').value=r.sector;el('alt').value=r.height;
  const [name,color]=statusKey[r.status];
  el('summary').style.borderColor=color;
- text('status',name+'  ·  № '+num(r.sector-1)+' / '+r.height+' м');
- text('why',[r.detail,r.reason.includes(', ')?'Все причины — '+r.reason:''].filter(Boolean).join(' · '));
+ text('status',name+'  ·  № '+num(r.sector-1)+' · '+r.direction+' '+az(r.sector-1)+' · '+r.height+' м');
+ text('why',[r.detail,r.reason.includes(', ')?(r.status==='yellow'?'На всём пути — ':'По всем вариантам — ')+r.reason:''].filter(Boolean).join(' · '));
  el('profile').hidden=!t;el('gap').hidden=!!t;
  if(t){
   const j=t.km.length-1;
@@ -292,7 +312,7 @@ el('section').onclick=e=>{
 };
 async function init(){
  bridge?.ready?.();if(platform==='telegram')bridge?.expand?.();
- config=await api('init');controls();fill(config.prefs);
+ config=await api('init');controls();fill(config.prefs);showRecent(config.recent);
  el('edit').disabled=false;text('info','Укажите точку и параметры для расчёта');
  const raw=platform==='telegram'?new URLSearchParams(location.search).get('point'):config.start;
  if(raw){
