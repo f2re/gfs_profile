@@ -55,8 +55,19 @@ def _point(value: Mapping[str, Any] | Any) -> tuple[float, float, str, str]:
     return lat, lon, clean_label[:200], str(source or "manual")[:40]
 
 
-def _coord_key(lat: float, lon: float) -> str:
-    return f"{lat:.4f},{lon:.4f}"
+def _coord_key(conn: sqlite3.Connection, platform: str, user_id: str, lat: float, lon: float) -> str:
+    """Reuse legacy keys only when the stored coordinates match exactly.
+
+    The old unique key rounded both axes to four decimals. Keep that key
+    and ID in place for existing rows. New keys are lossless and disjoint
+    from legacy keys, including when the rounded display text is identical.
+    """
+    row = conn.execute(
+        "SELECT coord_key FROM messenger_user_locations "
+        "WHERE platform=? AND user_id=? AND lat=? AND lon=? LIMIT 1",
+        (platform, user_id, lat, lon),
+    ).fetchone()
+    return row["coord_key"] if row else f"exact:{lat!r},{lon!r}"
 
 
 class MessengerLocationStore:
@@ -98,6 +109,8 @@ class MessengerLocationStore:
                         );
                         CREATE INDEX IF NOT EXISTS idx_messenger_locations_recent
                           ON messenger_user_locations(platform,user_id,active DESC,last_used_at DESC,id DESC);
+                        CREATE INDEX IF NOT EXISTS idx_messenger_locations_coords
+                          ON messenger_user_locations(platform,user_id,lat,lon);
                         CREATE TABLE IF NOT EXISTS messenger_location_imports(
                             platform TEXT NOT NULL,
                             user_id TEXT NOT NULL,
@@ -142,11 +155,13 @@ class MessengerLocationStore:
         if not platform or not user_id:
             raise ValueError("platform and user_id are required")
         lat, lon, label, source = _point(point)
-        key, now = _coord_key(lat, lon), _now()
         self.init()
         conn = self._connect()
         try:
             with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                key = _coord_key(conn, platform, user_id, lat, lon)
+                now = _now()
                 if activate:
                     conn.execute(
                         "UPDATE messenger_user_locations SET active=0 WHERE platform=? AND user_id=?",
@@ -158,8 +173,6 @@ class MessengerLocationStore:
                         platform,user_id,coord_key,lat,lon,label,source,use_count,active,created_at,last_used_at
                     ) VALUES(?,?,?,?,?,?,?,1,?,?,?)
                     ON CONFLICT(platform,user_id,coord_key) DO UPDATE SET
-                        lat=excluded.lat,
-                        lon=excluded.lon,
                         label=excluded.label,
                         source=excluded.source,
                         use_count=messenger_user_locations.use_count+1,
@@ -200,12 +213,13 @@ class MessengerLocationStore:
         if not platform or not user_id:
             raise ValueError("platform and user_id are required")
         lat, lon, label, source = _point(point)
-        key = _coord_key(lat, lon)
-        timestamp = str(used_at or _now())
         self.init()
         conn = self._connect()
         try:
             with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                key = _coord_key(conn, platform, user_id, lat, lon)
+                timestamp = str(used_at or _now())
                 if activate:
                     conn.execute(
                         "UPDATE messenger_user_locations SET active=0 WHERE platform=? AND user_id=?",
@@ -217,10 +231,6 @@ class MessengerLocationStore:
                         platform,user_id,coord_key,lat,lon,label,source,use_count,active,created_at,last_used_at
                     ) VALUES(?,?,?,?,?,?,?,1,?,?,?)
                     ON CONFLICT(platform,user_id,coord_key) DO UPDATE SET
-                        lat=CASE WHEN excluded.last_used_at >= messenger_user_locations.last_used_at
-                            THEN excluded.lat ELSE messenger_user_locations.lat END,
-                        lon=CASE WHEN excluded.last_used_at >= messenger_user_locations.last_used_at
-                            THEN excluded.lon ELSE messenger_user_locations.lon END,
                         label=CASE WHEN excluded.last_used_at >= messenger_user_locations.last_used_at
                             THEN excluded.label ELSE messenger_user_locations.label END,
                         source=CASE WHEN excluded.last_used_at >= messenger_user_locations.last_used_at
@@ -296,6 +306,7 @@ class MessengerLocationStore:
         conn = self._connect()
         try:
             with conn:
+                conn.execute("BEGIN IMMEDIATE")
                 row = conn.execute(
                     "SELECT * FROM messenger_user_locations WHERE id=? AND platform=? AND user_id=?",
                     (int(location_id), platform, user_id),

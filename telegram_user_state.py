@@ -232,6 +232,19 @@ def _row_to_location(row: sqlite3.Row) -> StoredLocation:
     )
 
 
+def _set_active(conn: sqlite3.Connection, user_id: int, location_id: int, now: str) -> None:
+    conn.execute(
+        """
+        INSERT INTO user_settings(user_id, active_location_id, created_at, updated_at)
+        VALUES(?, ?, ?, ?)
+        ON CONFLICT(user_id) DO UPDATE SET
+            active_location_id=excluded.active_location_id,
+            updated_at=excluded.updated_at
+        """,
+        (user_id, location_id, now, now),
+    )
+
+
 def remember_location(
     user_id: int,
     point: Mapping[str, Any] | Any,
@@ -245,15 +258,17 @@ def remember_location(
     value = normalise_point(point)
     assert value is not None
     init_db(db_path)
-    now = _utc_ts()
     with _connection(db_path) as conn:
         # Chat and Mini App may confirm the same point in different processes.
         # Lock before looking for a matching location to avoid duplicate inserts.
         conn.execute("BEGIN IMMEDIATE")
+        now = _utc_ts()
+        # IDs always name one exact coordinate pair. Even metres apart, two
+        # points may select different grid nodes on opposite sides of a cell.
         row = conn.execute(
             """
             SELECT * FROM user_locations
-            WHERE user_id=? AND ABS(lat - ?) <= 0.01 AND ABS(lon - ?) <= 0.01
+            WHERE user_id=? AND lat=? AND lon=?
             ORDER BY last_used_at DESC, id DESC
             LIMIT 1
             """,
@@ -283,13 +298,11 @@ def remember_location(
             conn.execute(
                 """
                 UPDATE user_locations
-                SET lat=?, lon=?, label=?, source=?,
+                SET label=?, source=?,
                     use_count=use_count+1, last_used_at=?
                 WHERE id=?
                 """,
                 (
-                    value["lat"],
-                    value["lon"],
                     value["label"],
                     value["source"],
                     now,
@@ -297,25 +310,8 @@ def remember_location(
                 ),
             )
 
-        settings = conn.execute(
-            "SELECT active_location_id FROM user_settings WHERE user_id=?",
-            (user_id,),
-        ).fetchone()
-        should_activate = activate or settings is None or settings["active_location_id"] is None
-        if settings is None:
-            conn.execute(
-                """
-                INSERT INTO user_settings(
-                    user_id, active_location_id, created_at, updated_at
-                ) VALUES(?, ?, ?, ?)
-                """,
-                (user_id, location_id if should_activate else None, now, now),
-            )
-        elif should_activate:
-            conn.execute(
-                "UPDATE user_settings SET active_location_id=?, updated_at=? WHERE user_id=?",
-                (location_id, now, user_id),
-            )
+        if activate:
+            _set_active(conn, user_id, location_id, now)
         row = conn.execute("SELECT * FROM user_locations WHERE id=?", (location_id,)).fetchone()
     return _row_to_location(row)
 
@@ -368,6 +364,7 @@ def get_active_location(
     if user_id <= 0:
         return None
     init_db(db_path)
+    # A history containing only route endpoints has no active point.
     with _connection(db_path) as conn:
         row = conn.execute(
             """
@@ -378,16 +375,6 @@ def get_active_location(
             """,
             (user_id, user_id),
         ).fetchone()
-        if row is None:
-            row = conn.execute(
-                """
-                SELECT * FROM user_locations
-                WHERE user_id=?
-                ORDER BY pinned DESC, last_used_at DESC, id DESC
-                LIMIT 1
-                """,
-                (user_id,),
-            ).fetchone()
     return _row_to_location(row) if row is not None else None
 
 
@@ -400,24 +387,16 @@ def set_active_location(
     user_id = int(user_id)
     location_id = int(location_id)
     init_db(db_path)
-    now = _utc_ts()
     with _connection(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        now = _utc_ts()
         row = conn.execute(
             "SELECT 1 FROM user_locations WHERE id=? AND user_id=?",
             (location_id, user_id),
         ).fetchone()
         if row is None:
             return False
-        conn.execute(
-            """
-            INSERT INTO user_settings(user_id, active_location_id, created_at, updated_at)
-            VALUES(?, ?, ?, ?)
-            ON CONFLICT(user_id) DO UPDATE SET
-                active_location_id=excluded.active_location_id,
-                updated_at=excluded.updated_at
-            """,
-            (user_id, location_id, now, now),
-        )
+        _set_active(conn, user_id, location_id, now)
     return True
 
 

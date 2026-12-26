@@ -60,7 +60,7 @@ def _legend(fig, y, causes, layers):
                                ("red", "Без срабатываний"), ("gray", "Нет оценки"))):
         _block(fig, x, y-.1, .21, .21, COLORS[key])
         _label(fig, x+.30, y, text, 11.5)
-    _label(fig, .28, y+.36, "Штрихи — конвекция или ОЯП в столбе. Точки — неполные данные.", 11.5, SUB)
+    _label(fig, .28, y+.36, "Штрихи — Cb, ливень или гроза в столбе. Точки — неполные данные.", 11.5, SUB)
     for i, code in enumerate(causes):
         symbol, description = CODES[code]
         _label(fig, .28+(i % 3)*3.57, y+.74+.33*(i//3),

@@ -11,13 +11,13 @@ from zipfile import ZipFile, ZIP_DEFLATED
 import numpy as np
 from pyproj import Geod
 
-from approach_settings import HAZARDS, LIMITS, Settings, operator_settings
+from approach_settings import HAZARDS, LIMITS, SURFACE_HAZARDS, Settings, operator_settings
 from gfs_core import GfsProfileError, snap_to_gfs_grid, validate_lead
 
 GEOD = Geod(ellps="WGS84")
 RANK = {"na": 0, "red": 1, "gray": 2, "yellow": 3, "green": 4}
 COLUMN_ONLY = set(HAZARDS) - {"turbulence", "icing"}
-METHOD = "approach_v5"
+METHOD = "approach_v6"
 
 
 @dataclass(frozen=True)
@@ -195,7 +195,7 @@ def _summary(cube, name, lat, lon, prefs, subtitle, timing="", rows=None):
         return f"{value:.{digits}f} {unit}".replace(".", ",")
     ceiling = center["ceiling_m"]
     base = "нет потолка" if ceiling == math.inf else fmt(ceiling, "м")
-    ground = [HAZARDS[k] for k in ("fog", "mist", "blizzard") if center["hazards"].get(k)]
+    ground = [HAZARDS[k] for k in SURFACE_HAZARDS if center["hazards"].get(k)]
     context = f"В центре у земли • ВНГО {base} • видимость {fmt(center.get('vis_m'), 'м')}"
     center_lines.append(" • ".join([context, *ground]) if h or rows else context)
     if h:
@@ -258,7 +258,7 @@ def _bundle(cube, viewer, run_dt, lead, prefs, source, cancel_event=None, *, tra
                          "green=strong signal, yellow=intermediate, red=no trigger, gray=unknown, na=inapplicable\n"
                          "matrix.csv: 12 axes x 20 initial heights. Reason codes describe model signals.\n"
                          "interval_code: cause at failed step, data gap or first yellow step. sections/NN: selected start for that axis.\n"
-                         "Ceiling, fog, mist and blizzard are context only for tracks, including the final segment.\n"
+                         "Ceiling, severe, fog, mist and blizzard are surface context only for tracks, including the final segment.\n"
                          "cells.csv: 10 m icing = CFRZR, ceiling_m and surface fields apply to the column.\n"
                          "time_section: UTC at each ring, level_agl_m = vertical sample, height = chain AGL.\n"
                          "severity = incoming segment (0 no trigger, 1 intermediate). 1st repeats 2nd.\n"

@@ -60,12 +60,14 @@ class MatrixTests(unittest.TestCase):
         for col in self.p:
             col[0]["ceiling_m"] = 80
             col[0]["hazards"]["fog"] = True
+            col[0]["hazards"]["severe"] = True
         rows = self.solve()
         self.assertEqual(len(rows), 240)
         self.assertTrue(all(r["status"] == "clear" and not r["code"] for r in rows))
         self.assertTrue(all(r["track"]["fog"][-1] == 1 for r in rows))
         self.assertTrue(all(r["track"]["ceiling_m"][-1] == 80 for r in rows))
-        self.assertFalse({"fog", "mist", "blizzard", "ceiling"}.intersection(BITS))
+        self.assertTrue(all(r["track"]["severe"][-1] == 1 for r in rows))
+        self.assertFalse({"fog", "mist", "blizzard", "ceiling", "severe"}.intersection(BITS))
         for col in self.p:
             col[8]["hazards"]["icing"] = True
         result = self.solve(start=2000, finish=2000)

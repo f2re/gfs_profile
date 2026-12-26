@@ -362,6 +362,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=$INSTALL_DIR
+Environment="GFS_RUNTIME_REVISION=$rollout_rev"
 EnvironmentFile=$ENV_FILE
 ExecStart=$VENV_DIR/bin/python $INSTALL_DIR/messenger_launcher.py
 Restart=always
@@ -396,13 +397,14 @@ restart_service() {
 wait_runtime_ready() {
   [[ "$NO_RESTART" -eq 0 ]] || return 0
   runtime_enabled || return 0
-  local host port url attempt
+  local host port url attempt expected_rev
+  expected_rev="$(git_rev)" || fail "Не удалось определить ожидаемую версию runtime"
   host="$(read_env_value MESSENGER_RUNTIME_HOST)"; host="${host:-127.0.0.1}"
   port="$(read_env_value MESSENGER_RUNTIME_PORT)"; port="${port:-8081}"
   [[ "$host" == "0.0.0.0" || "$host" == "::" ]] && host="127.0.0.1"
   url="http://${host}:${port}/ready"
   for attempt in {1..20}; do
-    if run_with_env "$VENV_DIR/bin/python" "$INSTALL_DIR/messenger_readiness.py" "$url" --timeout 2 >/dev/null 2>&1; then success "Runtime и все включённые мессенджеры готовы: $url"; return 0; fi
+    if run_with_env "$VENV_DIR/bin/python" "$INSTALL_DIR/messenger_readiness.py" "$url" --expect-revision "$expected_rev" --timeout 2 >/dev/null 2>&1; then success "Runtime и все включённые мессенджеры готовы: $url"; return 0; fi
     sleep 1
   done
   journalctl -u "${SERVICE_NAME}.service" -n 100 --no-pager || true
@@ -454,6 +456,7 @@ write_state() {
   previous_rev="$(sed -n 's/^source_rev=//p' "$STATE_FILE" 2>/dev/null | tail -n 1 || true)"
   last_deployed_at="$(sed -n 's/^last_deployed_at=//p' "$STATE_FILE" 2>/dev/null | tail -n 1 || true)"
   candidate_rev="$(git_rev)" || fail "Не удалось подтвердить commit; состояние deploy не записано"
+  [[ "${rollout_rev:-$candidate_rev}" == "$candidate_rev" ]] || fail "Версия checkout изменилась во время установки"
   deploy_status="complete"; pending_rev=""
   if (( NO_RESTART || SKIP_PIP || SKIP_TESTS || SKIP_COMMANDS || SKIP_WEBHOOKS )); then
     deploy_status="partial"; pending_rev="$candidate_rev"
@@ -508,6 +511,8 @@ main() {
   CURRENT_STAGE="конфигурация DaData"; log "Этап: конфигурация DaData"; ensure_geocoder_config
   CURRENT_STAGE="конфигурация messenger runtime"; log "Этап: Telegram/MAX/VK runtime"; ensure_runtime_config
   CURRENT_STAGE="резервная копия admin DB"; log "Этап: резервная копия admin DB"; backup_admin_db
+  local rollout_rev
+  rollout_rev="$(git_rev)" || fail "Не удалось определить версию перед копированием"
   CURRENT_STAGE="синхронизация кода"; log "Этап: копирование кода в $INSTALL_DIR"; copy_project; restore_admin_db; verify_sync
   CURRENT_STAGE="обновление виртуального окружения"; log "Этап: зависимости Python"; ensure_venv_and_deps
   CURRENT_STAGE="unit tests"; log "Этап: unit tests"; run_tests

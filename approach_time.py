@@ -11,7 +11,7 @@ import numpy as np
 
 from approach_data import HEIGHTS, fetch_approach
 from approach_product import GEOD, classify, wind_components_array
-from approach_sectors import COLUMN, subdivisions, weather_fields
+from approach_sectors import COLUMN, CONTEXT_FLAGS, subdivisions, weather_fields
 from approach_settings import HAZARDS, SURFACE_ONLY
 from gfs_core import GfsProfileError, GfsRun, canonical_leads
 
@@ -199,8 +199,7 @@ def _record_samples(records, keep, masks, nodes, height, low, high, t0, t1, fiel
                                           direction=direction, speed=float(speed))
     # The categorical decision uses all four bounding corners, not a time average.
     metric = {"temp": "temp_c", "icing": "icing_index", "turbulence": "turbulence_score",
-              "cb": "thunder_score", "thunder": "thunder_score", "showers": "conv_mmh",
-              "severe": "severe"}
+              "cb": "thunder_score", "thunder": "thunder_score", "showers": "conv_mmh"}
     for code, field in metric.items():
         ids = np.flatnonzero(masks & BITS[code])
         if not ids.size:
@@ -222,8 +221,7 @@ def _record_samples(records, keep, masks, nodes, height, low, high, t0, t1, fiel
                 if code not in COLUMN:
                     data["height"] = int(level[i, j])*250
                 for extra in {"turbulence": ("shear_ms_km",), "icing": ("temp_c", "lwc_gm3"),
-                              "thunder": ("precip_mmh",), "cb": ("conv_cloud_pct",),
-                              "severe": ("gust_ms", "precip_mmh", "freezing_rain")}.get(code, ()):
+                              "thunder": ("precip_mmh",), "cb": ("conv_cloud_pct",)}.get(code, ()):
                     value = fields[extra][key]
                     if np.isfinite(value):
                         data[extra] = float(value)
@@ -353,7 +351,7 @@ def _trace(layers, azimuths, lat, lon, lookup, fields, times, start, prefs, j=No
     for key in ("icing", "icing_index", "turbulence"):
         a, b = fields[key][t0, nodes, 1:], fields[key][t1, nodes, 1:]
         out[key] = np.where((a > 0) | (b > 0), np.fmax(a, b), np.maximum(a, b))
-    for key in ("ceiling_m", "vis_m", "precip_mmh", "gust_ms", *COLUMN, "fog", "mist", "blizzard"):
+    for key in ("ceiling_m", "vis_m", "precip_mmh", "gust_ms", *CONTEXT_FLAGS):
         a, b = fields[key][t0, nodes, 0], fields[key][t1, nodes, 0]
         out[key] = (np.minimum if key in ("ceiling_m", "vis_m") else np.maximum)(a, b)
     out["angle_index"] = angle
@@ -496,7 +494,7 @@ def time_csv(track):
     stream = StringIO(newline="")
     writer = csv.writer(stream, delimiter=";")
     keys = ("km", "sector", "azimuth", "height", "terrain_m", "severity", "ceiling_m", "vis_m",
-            "precip_mmh", "gust_ms", *COLUMN, "fog", "mist", "blizzard")
+            "precip_mmh", "gust_ms", *CONTEXT_FLAGS)
     layers = ("cloud_pct", "lwc_gm3", "icing", "icing_index", "turbulence", "shear_ms_km", "temp_c", "u", "v")
     layers += tuple(k for k in track if k.endswith(("_t0", "_t1")))
     header = {"icing": "icing_any", "icing_index": "icing_index_max", "turbulence": "turbulence_any",

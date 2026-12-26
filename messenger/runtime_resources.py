@@ -7,6 +7,8 @@ from feature_flags import require_weathernext3, weathernext3_enabled
 import asyncio
 import os
 import threading
+from collections import deque
+from concurrent.futures import Future
 from dataclasses import dataclass
 from functools import wraps
 from typing import Any, Callable, TypeVar
@@ -15,25 +17,88 @@ T = TypeVar("T")
 
 
 class AsyncThreadGate:
+    """One limit for blocking calls and tasks, including tasks on separate event loops.
+
+    A task waiting for a slot must not occupy an executor thread. Those same
+    threads are needed to start the work that releases the slots.
+    """
+
     def __init__(self, semaphore: threading.BoundedSemaphore) -> None:
         self._semaphore = semaphore
+        self._lock = threading.Lock()
+        self._waiters: deque[Future[None]] = deque()
+        self._blocking_waiters: deque[Future[None]] = deque()
+
+    def _request(self, queue: deque[Future[None]]) -> Future[None] | None:
+        with self._lock:
+            if self._semaphore.acquire(blocking=False):
+                return None
+            waiter: Future[None] = Future()
+            queue.append(waiter)
+            return waiter
 
     async def __aenter__(self) -> "AsyncThreadGate":
-        acquire_task = asyncio.create_task(asyncio.to_thread(self._semaphore.acquire))
+        waiter = self._request(self._waiters)
+        if waiter is None:
+            return self
         try:
-            await asyncio.shield(acquire_task)
-        except BaseException:
-            try:
-                acquired = await acquire_task
-            except BaseException:
-                acquired = False
-            if acquired:
-                self._semaphore.release()
+            await asyncio.wrap_future(waiter)
+        except asyncio.CancelledError:
+            # A release can have handed us a slot before the loop schedules us.
+            if not waiter.cancel():
+                self._release()
+            else:
+                with self._lock:
+                    if waiter in self._waiters:
+                        self._waiters.remove(waiter)
             raise
         return self
 
+    def _release(self) -> None:
+        with self._lock:
+            # A blocking waiter already holds a thread needed by async jobs.
+            while self._blocking_waiters or self._waiters:
+                waiter = (self._blocking_waiters or self._waiters).popleft()
+                if waiter.set_running_or_notify_cancel():
+                    break
+            else:
+                self._semaphore.release()
+                return
+        waiter.set_result(None)
+
     async def __aexit__(self, exc_type, exc, tb) -> None:
-        self._semaphore.release()
+        self._release()
+
+    def __enter__(self) -> "AsyncThreadGate":
+        waiter = self._request(self._blocking_waiters)
+        if waiter is not None:
+            waiter.result()
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self._release()
+
+
+async def run_geocode(search: Callable[..., T], *args: Any) -> T:
+    """Reserve a geocoding slot before submitting work to the shared executor."""
+    gate = getattr(search, "__gfs_geocode_gate__", None)
+    if not isinstance(gate, AsyncThreadGate):
+        return await asyncio.to_thread(search, *args)
+    original = getattr(search, "__gfs_runtime_original__")
+    await gate.__aenter__()
+    try:
+        worker = asyncio.create_task(asyncio.to_thread(original, *args))
+    except BaseException:
+        gate._release()
+        raise
+
+    def finished(task: asyncio.Task[T]) -> None:
+        gate._release()
+        if not task.cancelled():
+            task.exception()  # A timed-out caller may already have left.
+
+    worker.add_done_callback(finished)
+    return await asyncio.shield(worker)
 
 
 @dataclass(slots=True)
@@ -42,10 +107,6 @@ class RuntimeResources:
     geocode_limit: int
     meteogram_limit: int
     weathernext3_limit: int
-    _gfs_gate: threading.BoundedSemaphore
-    _geocode_gate: threading.BoundedSemaphore
-    _meteogram_gate: threading.BoundedSemaphore
-    _weathernext3_gate: threading.BoundedSemaphore
     gfs_semaphore: AsyncThreadGate
     geocode_semaphore: AsyncThreadGate
     meteogram_semaphore: AsyncThreadGate
@@ -73,10 +134,6 @@ class RuntimeResources:
             geocode_limit=geocode_limit,
             meteogram_limit=meteogram_limit,
             weathernext3_limit=weathernext3_limit,
-            _gfs_gate=gfs_gate,
-            _geocode_gate=geocode_gate,
-            _meteogram_gate=meteogram_gate,
-            _weathernext3_gate=weathernext3_gate,
             gfs_semaphore=AsyncThreadGate(gfs_gate),
             geocode_semaphore=AsyncThreadGate(geocode_gate),
             meteogram_semaphore=AsyncThreadGate(meteogram_gate),
@@ -101,7 +158,7 @@ class RuntimeResources:
             **({"weathernext3": self.weathernext3_limit} if weathernext3_enabled() else {}),
         }
 
-    def _wrap_blocking(self, func: Callable[..., T], gate: threading.BoundedSemaphore, kind: str) -> Callable[..., T]:
+    def _wrap_blocking(self, func: Callable[..., T], gate: AsyncThreadGate, kind: str) -> Callable[..., T]:
         marker = (kind, id(gate))
         if getattr(func, "__gfs_runtime_gate__", None) == marker:
             return func
@@ -114,20 +171,22 @@ class RuntimeResources:
 
         setattr(limited, "__gfs_runtime_gate__", marker)
         setattr(limited, "__gfs_runtime_original__", original)
+        if kind == "geocode":
+            setattr(limited, "__gfs_geocode_gate__", gate)
         return limited
 
     def wrap_blocking_gfs(self, func: Callable[..., T]) -> Callable[..., T]:
-        return self._wrap_blocking(func, self._gfs_gate, "gfs")
+        return self._wrap_blocking(func, self.gfs_semaphore, "gfs")
 
     def wrap_blocking_geocode(self, func: Callable[..., T]) -> Callable[..., T]:
-        return self._wrap_blocking(func, self._geocode_gate, "geocode")
+        return self._wrap_blocking(func, self.geocode_semaphore, "geocode")
 
     def wrap_blocking_meteogram(self, func: Callable[..., T]) -> Callable[..., T]:
-        return self._wrap_blocking(func, self._meteogram_gate, "meteogram")
+        return self._wrap_blocking(func, self.meteogram_semaphore, "meteogram")
 
     def wrap_blocking_weathernext3(self, func: Callable[..., T]) -> Callable[..., T]:
         require_weathernext3()
-        return self._wrap_blocking(func, self._weathernext3_gate, "weathernext3")
+        return self._wrap_blocking(func, self.weathernext3_semaphore, "weathernext3")
 
     def configure_router(self, router: Any) -> Any:
         """Attach all process-wide gates to a common messenger router."""

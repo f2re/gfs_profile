@@ -12,6 +12,8 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 
 from approach_render import LOCK, PALETTE, _cities, _interval, _png, _ray, _region
+from approach_settings import Settings
+from approach_matrix import rank_directions
 
 
 def _background(lat, lon, radius):
@@ -93,6 +95,28 @@ def _time_rows(rows, prefs=None):
                  track=_track(r["track"])) for r in rows]
 
 
+def _ceiling_scale(cube, prefs):
+    """Apply both inclusive thresholds before downcasting heights for display."""
+    field = (getattr(cube, "weather", None) or {}).get("ceiling_m")
+    if field is None:
+        return None
+    prefs = prefs or Settings()
+    low, high = prefs.ceiling
+    z = np.asarray(field, dtype=float)[..., 0]
+    bins = np.select([np.isposinf(z), ~np.isfinite(z) | (z < 0), z < low, z <= high],
+                     [3, 4, 0, 1], default=2)
+
+    def metres(value):
+        return str(int(value)) if value == int(value) else str(value).replace(".", ",")
+
+    a, b = metres(low), metres(high)
+    note = ("Критерий ВНГО отключён. Цвета показаны для справки."
+            if "ceiling" in prefs.disabled else
+            "ВНГО учитывается только у земли. Границы жёлтого диапазона включены.")
+    return dict(bins=_pack(bins), labels=[f"< {a} м", f"{a}–{b} м", f"> {b} м", "Нет потолка", "Нет данных"],
+                colors=["#843F66", "#EEC05A", "#7EBCCC", "#E4EEEE", "#8898A8"], note=note)
+
+
 SECTION_JS = Path(__file__).with_name("static")/"approach_section.js"
 
 
@@ -105,7 +129,8 @@ def mobile_data(cube, rows, lat, lon, label, *, prefs=None):
     return dict(point=dict(lat=lat, lon=lon, label=label), grid=snap_to_gfs_grid(lat, lon),
                 radius=radius, n=cube.ranks.shape[1], edges=cube.edges.tolist(),
                 heights=cube.heights.tolist(), palette=PALETTE, background=image, layers=layers,
-                rows=_time_rows(rows, prefs), ranks=_pack(cube.ranks), partial=_pack(cube.incomplete),
+                rows=_time_rows(rows, prefs), directions=rank_directions(rows), ceilingScale=_ceiling_scale(cube, prefs),
+                ranks=_pack(cube.ranks), partial=_pack(cube.incomplete),
                 column=_pack(cube.column_warn), ceiling=_pack(wx["ceiling_m"][..., 0], "<f4"),
                 icing=_pack(np.where(np.isfinite(wx["icing"]), wx["icing"], 255)),
                 cloud=_pack(np.where(np.isfinite(wx["cloud_pct"]), np.rint(wx["cloud_pct"]), 255)))
@@ -126,9 +151,11 @@ def viewer_html(cube, lat, lon, name, subtitle, *, settings="", time_png=b"", ti
         traces=cube.traces.tolist(), course=_pack(np.rint(cube.courses % 360 * 100), "<u2"),
         reasons=_pack(cube.reason_bits, "<u2"), u=_meteorology(cube.u),
         v=_meteorology(cube.v), temp=_meteorology(cube.temp_c), weather=_weather(cube),
+        ceilingScale=_ceiling_scale(cube, prefs),
     )
     if rows:
         data["rows"] = _time_rows(rows, prefs)
+        data["directions"] = rank_directions(rows)
         data["timing"] = timing
     # HTML parses script end tags even inside a JS string. Treat all labels as plain text.
     payload = json.dumps(data, allow_nan=False, separators=(",", ":")).replace("<", r"\u003c")
@@ -253,7 +280,7 @@ let sector=0, sub=n>>1, h=data.selected, d=(D-1)>>1;
 el('place').textContent='Направления подлёта · '+data.title;
 el('centre').textContent='Центр '+fmt(data.lat,4)+'°, '+fmt(data.lon,4)+'° · '+radius+' км · шаг 10 км';
 el('time').textContent=data.subtitle;
-const guide='Нажмите на карту, чтобы выбрать азимут и удаление. Окружности через '+step+' км. Штриховка обозначает Cb, ливни, грозы или ОЯП в столбе. Точки отмечают неполные данные.';
+const guide='Нажмите на карту, чтобы выбрать азимут и удаление. Окружности через '+step+' км. Штриховка показывает конвекцию в столбе (Cb, ливень или гроза). Порывы, интенсивные осадки и замерзающий дождь учитываются в критерии ОЯП только у земли. Точки отмечают неполные данные.';
 el('source').textContent='Внизу учтены ветер на 10 м, температура на 2 м и явления в столбе. NOAA/NCEP GFS'+(data.layers?' · Natural Earth':' · Схема без географического фона');
 if(data.settings){
  const row=document.createElement('p');row.textContent='Настройки расчёта · '+data.settings;
@@ -273,22 +300,19 @@ for(const [key,raw] of Object.entries(wx)){
 const value=(key,i)=>field[key]?.getFloat32(4*i,true)??NaN;
 const flag=(key,i)=>flags[key]?.[i]??255;
 const missing='#95A3B2';
+const ceilingBins=data.ceilingScale?bytes(data.ceilingScale.bins):null;
 const layers={
  rank:{title:'Общая оценка',colors:pal,labels:names,order:[4,3,1,2,0]},
  cloud:{title:'Облачность',colors:['#EEF5F6','#B6DCE4','#73B3CD','#417FA7','#21476B',missing],
         labels:['0%','>0 и <25%','25–<50%','50–<75%','75–100%','Нет данных']},
  ice:{title:'Обледенение',colors:['#EBF3F5','#B4D5F0','#789BD5','#5D60BA','#48347D','#D45A3A',missing],
       labels:['Нет сигнала','SFIP >0 и <25','25–<50','50–<75','75–100','Замерзающий дождь','Нет данных']},
- base:{title:'ВНГО',colors:['#7E4162','#C16E64','#E2AB56','#A2BFC5','#456F86','#EFF4F4',missing],
-       labels:['<200 м','200–400 м','>400 и <1000 м','1000–<2000 м','≥2000 м','Потолка нет','Нет данных']}
+ base:{title:'ВНГО',...data.ceilingScale}
 };
 let layer='rank',scheme=layers.rank,colors=pal,indices=rank,rgb;
 function layerBin(p,k){
  const j=p*H+k;
- if(layer==='base'){
-  const z=value('ceiling_m',p);
-  return z===Infinity?5:!Number.isFinite(z)||z<0?6:z<200?0:z<=400?1:z<1000?2:z<2000?3:4
- }
+ if(layer==='base')return ceilingBins[p];
  if(layer==='cloud'){
   const c=value('cloud_pct',j);
   return c<0||c>100||!Number.isFinite(c)?5:c===0?0:c<25?1:c<50?2:c<75?3:4
@@ -307,7 +331,7 @@ function chooseLayer(key){
  el('legend').replaceChildren();
  for(const k of scheme.order||colors.keys())swatch(el('legend'),scheme.labels[k],colors[k]);
  const base=key==='base';
- el('map-title').textContent=base?'ВНГО над землёй · весь столб':'Высота над землёй';
+ el('map-title').textContent=base?'ВНГО над землёй':'Высота над землёй';
  el('axis').textContent=base?'ВНГО, м':'Высота, м';
  el('details').hidden=el('vertical').hidden=level.hidden=base;
  cut.height=base?164:540;
@@ -315,7 +339,7 @@ function chooseLayer(key){
  el('tip').textContent=key==='rank'?guide:'Пунктир показывает разрез. Окружности через '+step+' км. '+{
    cloud:'Доля облачности на выбранной высоте. В нижнем ряду могут отсутствовать данные.',
    ice:'SFIP — модельный индекс от 0 до 100. Его значения не являются вероятностью. Нижний ряд показывает замерзающий дождь.',
-   base:'Одна высота потолка на каждый столб. Полоса показывает ВНГО вдоль выбранного азимута. Границы цветовой шкалы фиксированы.'
+   base:'Полоса показывает ВНГО вдоль выбранного азимута. '+layers.base.note
  }[key];
  el('select-note').textContent=base?'Выберите удаление на полосе ВНГО или на карте.':
    'Выберите ячейку разреза, чтобы изменить высоту и удаление. Отрицательная встречная составляющая означает попутный ветер.';
@@ -469,12 +493,12 @@ function meteo(p,i){
  const terrain=value('terrain_m',p);
  el('surface-title').textContent='Весь столб и поверхность'+(Number.isFinite(terrain)?' · рельеф '+fmt(terrain,0)+' м над ур. моря':'');
  const yes=[],unknown=[];
- for(const [key,label] of Object.entries({cb:'Cb',showers:'ливень',thunder:'гроза',severe:'ОЯП',fog:'туман',mist:'дымка',blizzard:'метель'})){
+ for(const [key,label] of Object.entries({cb:'Cb',showers:'ливень',thunder:'гроза',severe:'ОЯП у земли',fog:'туман',mist:'дымка',blizzard:'метель'})){
   const v=flag(key,p);
   if(v===1)yes.push(label);else if(v!==0)unknown.push(label)
  }
  el('events').textContent=yes.length?'Признаки явлений · '+yes.join(', '):
-     unknown.length===7?'Признаки явлений не оценены.':'По доступным полям нет сигналов явлений в столбе.';
+     unknown.length===7?'Признаки явлений не оценены.':'По доступным полям явлений у земли и в столбе не выявлено.';
  el('unknown').textContent=(unknown.length?'Нет данных · '+unknown.join(', ')+'. ':'')+'Прочерк означает отсутствие данных или неприменимость показателя.'
 }
 function show(){
@@ -519,11 +543,12 @@ function show(){
  if(layer==='base'){
   const z=value('ceiling_m',p);
   el('status').style.borderColor=colors[indices[i]];
-  el('status').textContent='ВНГО · '+(z===Infinity?'нет потолка':Number.isFinite(z)?measure(z,0,' м над землёй'):'нет данных');
+  const bin=indices[i];
+  el('status').textContent='ВНГО · '+(bin>=3?scheme.labels[bin]:measure(z,0,' м над землёй')+' · '+scheme.labels[bin]);
   return
  }
  const labels=data.labels.filter((s,k)=>bits&(1<<k));
- if(column[p]&1)labels.push('сигнал в столбе');
+ if(column[p]&1)labels.push('конвекция в столбе');
  if(v&8||column[p]&2)labels.push('данные неполны');
  el('status').style.borderColor=pal[v&7];el('status').textContent=[layer==='rank'?names[v&7]:'Общая оценка · '+names[v&7],...labels].join(' · ');
  el('details').replaceChildren();
@@ -556,6 +581,14 @@ chooseLayer('rank');show()
 
 _TIME_CSS = r"""
 #timed{margin:12px 0 22px}
+#directions{background:white;border:1px solid #dbe3e6}
+#directions p{margin:8px 0}
+#ranking{max-width:580px;margin:auto}
+#ranking>div,#ranking button{display:grid;align-items:center;grid-template-columns:2fr repeat(3,1fr);text-align:center;gap:3px;width:100%;font-variant-numeric:tabular-nums;padding:5px;margin:4px 0;border-left:4px solid transparent}
+#ranking>div{font-size:12px;color:#506779}
+#ranking button{min-height:48px;font-size:14px}
+#ranking span:first-child{text-align:left;font-size:12px}
+#ranking small{font-size:12px;display:block;color:inherit;font-weight:400}
 #timed>div.row{margin-bottom:10px}
 #timed .time-grid{display:grid;grid-template-columns:43% 1fr;gap:14px;align-items:start}
 #timed #time-grid{display:grid;grid-template-columns:38px repeat(12,minmax(0,1fr));gap:3px;
@@ -608,6 +641,7 @@ _TIME_CSS = r"""
 _TIME_PANEL = """
 <div id="timed">
 <div class="row"><h2>Путь до центра с учётом времени</h2><a href="#still">К срезу на старте ↓</a></div>
+<details id="directions"><summary>Сравнить 12 направлений</summary><div id="ranking"></div></details>
 <div class="time-grid">
 <article>
 <div class="row"><b>Начальная высота, м</b><small>№ сектора · азимут</small></div>
@@ -653,6 +687,10 @@ const statuses={
 const matrix=el('time-grid'),slider=el('time-step'),chart=el('time-section');
 const cells=new Map(), columns=[],levels=[];
 const rows=data.rows,byKey=new Map(rows.map(r=>[r.sector*10000+r.height,r]));
+const markDirection=directionTable(data,statuses,r=>{
+ select(r);
+ el('time-card').scrollIntoView({block:'start'})
+});
 const label=r=>'Сектор № '+num(r.sector-1)+' · '+r.direction+' '+az(r.sector-1)+' · '+r.height+' м';
 const clock=(t,j,date=false)=>{
  const iso=new Date(t.start+t.elapsed[j]*1000).toISOString();
@@ -686,7 +724,7 @@ function select(r){
   cells.get(active).setAttribute('aria-pressed','false');
   columns[active.sector-1].className=levels[active.height/250].className=''
  }
- active=r;t=r.track;cells.get(r).setAttribute('aria-pressed','true');
+ active=r;t=r.track;cells.get(r).setAttribute('aria-pressed','true');markDirection(r);
  columns[r.sector-1].className=levels[r.height/250].className='active';
  const [status,color]=statuses[r.status],info=el('time-facts');
  el('time-heading').textContent=label(r);

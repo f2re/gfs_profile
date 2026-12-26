@@ -332,7 +332,7 @@ class ApproachMessengerTests(unittest.IsolatedAsyncioTestCase):
             await self.send(gateway, "/approach Москва +24")
             await self.send(gateway, "/status")
             await self.send(gateway, "/cancel")
-        await self.router.approaches.wait_idle()
+            await asyncio.wait_for(self.router.approaches.wait_idle(), 2)
         self.build.assert_not_called()
         gateway.send_image.assert_not_awaited()
         self.assertIn("отменён", gateway.edit_text.call_args.args[2])

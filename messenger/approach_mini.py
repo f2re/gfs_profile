@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from messenger.runtime_resources import run_geocode
 from dataclasses import asdict, dataclass, field
 import gzip
 import hmac
@@ -19,7 +20,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 
 from approach_settings import HAZARDS, LIMITS, operator_settings
 from gfs_core import GfsProfileError
-from .approach import error_message
+from .approach import error_message, stop_job
 from .location_history import point_by_id, recent_points, remember_point
 from .mini_launch import public_base
 from .platform_config import max_status, telegram_status
@@ -91,6 +92,7 @@ class Job:
     result: bytes = b""
     task: asyncio.Task | None = None
     finished: float = 0
+    waiting: bool = False
 
 
 class MiniApp:
@@ -150,7 +152,7 @@ class MiniApp:
             if not isinstance(query, str) or not 1 <= len(query.strip()) <= 150:
                 raise HTTPException(400, "Укажите город или координаты.")
             try:
-                points = await asyncio.to_thread(self.router.deps.geocode, query.strip(), 5)
+                points = await run_geocode(self.router.deps.geocode, query.strip(), 5)
                 return [dict(lat=p.lat, lon=p.lon, label=p.label) for p in points[:5]]
             except Exception:
                 raise HTTPException(422, "Не удалось найти город. Укажите координаты.") from None
@@ -205,7 +207,7 @@ class MiniApp:
         if not job or job.id != body.get("id"):
             raise HTTPException(404, "Результат устарел. Повторите расчёт.")
         if action == "cancel" and job.state == "running":
-            job.cancel.set()
+            stop_job(job)
         if action in {"status", "cancel"}:
             return dict(state=job.state, message=job.message)
         if action == "result" and job.state == "done":
@@ -226,10 +228,17 @@ class MiniApp:
                 loop.call_soon_threadsafe(setattr, job, "message", str(info["message"])[:220])
 
         try:
+            if job.cancel.is_set():
+                return
+            job.waiting = True
             async with self.router.gfs_semaphore:
+                job.waiting = False
                 if not job.cancel.is_set():
                     job.result = await asyncio.to_thread(make_result, point, lead, prefs, progress, job.cancel)
             job.state, job.message = "done", "Готово"
+        except asyncio.CancelledError:
+            if not job.cancel.is_set():
+                raise
         except Exception as exc:
             job.state = "error"
             if not job.cancel.is_set():
@@ -244,6 +253,6 @@ class MiniApp:
     async def shutdown(self):
         jobs = list(self.jobs.values())
         for job in jobs:
-            job.cancel.set()
+            stop_job(job)
         await asyncio.gather(*(job.task for job in jobs if job.task), return_exceptions=True)
         self.jobs.clear()

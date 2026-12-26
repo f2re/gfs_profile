@@ -34,7 +34,11 @@ from route_profile_contract import (
 import route_profile_vertical_policy  # noqa: F401
 from route_profile_rendering import write_route_product_attachments
 from telegram_file_send import reply_png_file
-from user_location_session import remember_location_without_activation as remember_location
+from user_location_session import (
+    RECENT_LOCATION_PREFIX,
+    recent_location_button_labels,
+    remember_location_without_activation as remember_location,
+)
 
 ROUTE_SESSION_KEY = "route_profile_wizard"
 RUN_RE = re.compile(r"\brun=(?P<date>\d{8})[/-]?(?P<cycle>00|06|12|18)\b", re.IGNORECASE)
@@ -340,13 +344,14 @@ async def route_point_keyboard(update: Update, *, origin: GeoPoint | None = None
     points = await asyncio.to_thread(recent_points, None, "telegram", owner) if owner else []
     role, title = ("to", "Финиш") if origin else ("from", "Старт")
     rows = []
-    for item in points:
+    labels = recent_location_button_labels(
+        [GeoPoint(p["lat"], p["lon"], p["label"], p["source"]) for p in points], max_chars=36,
+    )
+    for item, label in zip(points, labels):
         if origin and (item["lat"], item["lon"]) == (origin.lat, origin.lon):
             continue
-        label = item["label"][:36]
-        if sum(p["label"][:36] == label for p in points) > 1:
-            label = f"{item['lat']:.4f}, {item['lon']:.4f}"
-        rows.append([InlineKeyboardButton(f"🕘 {title} · {label}", callback_data=f"route:{role}:{item['id']}")])
+        text = f"🕘 {title} · {label.removeprefix(RECENT_LOCATION_PREFIX)}"
+        rows.append([InlineKeyboardButton(text, callback_data=f"route:{role}:{item['id']}")])
     rows.append([InlineKeyboardButton("✖️ Отмена", callback_data="route:cancel")])
     return InlineKeyboardMarkup(rows)
 

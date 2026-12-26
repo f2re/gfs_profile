@@ -14,7 +14,10 @@ HAZARDS = {
     "severe": "ОЯП", "icing": "обледенение", "fog": "туман", "mist": "дымка",
     "blizzard": "метель",
 }
-SURFACE_ONLY = frozenset({"ceiling", "fog", "mist", "blizzard"})
+# "severe" combines surface gust, precipitation rate and freezing rain.
+# Its flag has no information on the vertical extent of the hazard.
+SURFACE_HAZARDS = ("severe", "fog", "mist", "blizzard")
+SURFACE_ONLY = frozenset(("ceiling", *SURFACE_HAZARDS))
 
 # Low and high boundary in physical units. Both boundaries belong to yellow.
 LIMITS = {

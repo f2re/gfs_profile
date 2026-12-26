@@ -231,6 +231,17 @@ class ProductHistory(unittest.IsolatedAsyncioTestCase):
                              ("settings", TVER.lat, MOSCOW.lat))
             self.assertEqual(telegram_user_state.get_active_location(42).label, "Москва")
 
+    async def test_native_route_buttons_distinguish_nearby_homonyms(self):
+        for lat in (59.87499, 59.87501):
+            remember_point(self.router, "telegram", 42, GeoPoint(lat, 30.31, "Площадка"))
+        update = SimpleNamespace(effective_user=SimpleNamespace(id=42), effective_chat=SimpleNamespace(id=42))
+        keyboard = await telegram_route.route_point_keyboard(update)
+        buttons = [b for row in keyboard.inline_keyboard for b in row if "Старт" in b.text]
+        self.assertEqual(len(buttons), 2)
+        for button in buttons:
+            key = int(button.callback_data.split(":")[-1])
+            self.assertIn(str(telegram_user_state.get_location(42, key).lat), button.text)
+
     def test_telegram_homonyms_are_distinct_and_ambiguous_old_reply_is_ignored(self):
         from telegram_ui import location_keyboard
         from user_location_session import get_recent_locations, match_recent_location_button

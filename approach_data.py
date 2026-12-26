@@ -188,7 +188,9 @@ def _column(node, f):
     idx = sfip_index(t - 273.15, interp(f["water_RH_pct"]), interp(f["clwmr"]),
                      interp(f["upward_velocity_ms"]))
     known = np.isfinite(cc) & np.isfinite(liquid) & np.isfinite(idx)
-    active = (t < 273.15) & (cc > 0) & (liquid >= WATER_THRESHOLD_GM3)
+    # SFIP temperature membership is zero at -28 °C. Compare the original
+    # Kelvin value, since 245.15 - 273.15 rounds slightly above -28.
+    active = (t > 245.15) & (t < 273.15) & (cc > 0) & (liquid >= WATER_THRESHOLD_GM3)
     idx = np.where(known, np.where(active, idx, 0.), np.nan)
     ceiling = native_ceiling(f["ceiling"])
     agl = math.inf if ceiling.status == "absent" else ceiling.agl_m

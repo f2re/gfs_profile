@@ -12,9 +12,11 @@ class ReadinessError(RuntimeError):
     pass
 
 
-def validate_readiness(payload: Any) -> None:
+def validate_readiness(payload: Any, *, expected_revision: str | None = None) -> None:
     if not isinstance(payload, dict) or payload.get("runtime") != "multi-messenger":
         raise ReadinessError("ответ не относится к multi-messenger runtime")
+    if expected_revision is not None and (not expected_revision or payload.get("source_rev") != expected_revision):
+        raise ReadinessError("запущенный процесс не подтвердил ожидаемую версию")
     states = payload.get("platform_status")
     if not isinstance(states, dict):
         raise ReadinessError("runtime не передал состояние платформ")
@@ -33,7 +35,8 @@ def validate_readiness(payload: Any) -> None:
         raise ReadinessError("runtime сообщил о неполной готовности")
 
 
-def check_runtime_ready(url: str, *, timeout: float = 2.0, getter: Callable | None = None) -> None:
+def check_runtime_ready(url: str, *, timeout: float = 2.0, getter: Callable | None = None,
+                        expected_revision: str | None = None) -> None:
     try:
         response = (getter or requests.get)(url, timeout=timeout)
     except requests.RequestException as exc:
@@ -44,18 +47,19 @@ def check_runtime_ready(url: str, *, timeout: float = 2.0, getter: Callable | No
         payload = response.json()
     except ValueError:
         raise ReadinessError("runtime вернул некорректный JSON") from None
-    validate_readiness(payload)
+    validate_readiness(payload, expected_revision=expected_revision)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Проверка готовности всех включённых мессенджеров")
     parser.add_argument("url", help="URL /ready локального runtime")
     parser.add_argument("--timeout", type=float, default=2.0)
+    parser.add_argument("--expect-revision", help="Ожидаемый полный SHA запущенной сборки")
     args = parser.parse_args()
     if not 0 < args.timeout <= 30:
         parser.error("timeout должен быть больше 0 и не больше 30 секунд")
     try:
-        check_runtime_ready(args.url, timeout=args.timeout)
+        check_runtime_ready(args.url, timeout=args.timeout, expected_revision=args.expect_revision)
     except ReadinessError as exc:
         print(f"ERROR: {exc}")
         return 1

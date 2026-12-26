@@ -111,11 +111,18 @@ def recent_location_button_labels(
 ) -> list[str]:
     """Avoid ambiguous Telegram replies for homonyms and truncated names."""
     labels = [recent_location_button_label(point, max_chars) for point in points]
-    counts = Counter(labels)
-    return [
-        label if counts[label] == 1 else f"{RECENT_LOCATION_PREFIX}{point.lat:.4f}, {point.lon:.4f}"
-        for label, point in zip(labels, points)
-    ]
+    # Start with compact names. For homonyms, progressively increase
+    # coordinate precision until even points straddling a grid edge differ.
+    for digits in range(4, 18):
+        counts = Counter(labels)
+        if all(n == 1 for n in counts.values()):
+            break
+        labels = [
+            label if counts[label] == 1 else
+            f"{RECENT_LOCATION_PREFIX}{point.lat:.{digits}f}, {point.lon:.{digits}f}"
+            for label, point in zip(labels, points)
+        ]
+    return labels
 
 
 def _candidate_button_texts(value: str) -> list[str]:

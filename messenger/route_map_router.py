@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from messenger.runtime_resources import run_geocode
 import base64
 import hashlib
 import hmac
@@ -200,7 +201,7 @@ class RouteMapMessengerRouter(MeteogramMessengerRouter):
     async def _route_map_find(self,event,gateway,state,query,index):
         state.step="searching"
         try:
-            candidates=await asyncio.wait_for(asyncio.to_thread(self.deps.geocode,query,5),timeout=30)
+            candidates=await asyncio.wait_for(run_geocode(self.deps.geocode,query,5),timeout=30)
             if self.sessions.get(event.platform,event.user_id,event.chat_id) is not state:
                 return
             if not candidates:

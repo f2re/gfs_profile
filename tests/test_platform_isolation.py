@@ -90,6 +90,19 @@ class TelegramLifecycleIsolationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fake_app.state.platform_runtime["telegram"]["state"], "degraded")
         self.assertEqual(fake_app.state.platform_runtime["max"]["state"], "ready")
 
+    async def test_ready_reports_revision_and_only_configured_active_launches(self) -> None:
+        states = {name: PlatformStatus.active(name).as_dict() for name in ("telegram", "max")}
+        with (patch.object(messenger_runtime, "app", SimpleNamespace(state=SimpleNamespace(runtime_ready=True))),
+              patch.object(messenger_runtime, "SOURCE_REV", "9" * 40),
+              patch.object(messenger_runtime, "_current_platform_runtime", return_value=states),
+              patch.object(messenger_runtime, "launch_config", side_effect=lambda name: "private-url" if name == "max" else None)):
+            result = await messenger_runtime.ready()
+            self.assertEqual(result["source_rev"], "9" * 40)
+            self.assertEqual(result["mini_app_launch"], {"telegram": False, "max": True})
+            self.assertNotIn("private-url", str(result))
+            states["max"] = PlatformStatus.degraded("max", "disconnected").as_dict()
+            self.assertFalse((await messenger_runtime.ready())["mini_app_launch"]["max"])
+
     async def test_health_reports_degraded_provider_without_failing_runtime(self) -> None:
         old_runtime = getattr(messenger_runtime.app.state, "platform_runtime", None)
         old_ready = getattr(messenger_runtime.app.state, "runtime_ready", None)

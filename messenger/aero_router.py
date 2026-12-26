@@ -3,6 +3,7 @@ from __future__ import annotations
 """Common MAX/VK router with profile + aerological diagram vertical slices."""
 
 import asyncio
+from messenger.runtime_resources import run_geocode
 from threading import Lock
 from typing import Any, Callable
 
@@ -279,7 +280,7 @@ class AeroMessengerRouter(PersonalMessengerRouter):
     async def _resolve_aero_text(self, event: NormalizedEvent, gateway: MessengerGateway, raw: str) -> None:
         try:
             parsed = self.aero_parser(raw, self.default_lead)
-            candidates = await asyncio.to_thread(self.deps.geocode, parsed.location_query, 5)
+            candidates = await run_geocode(self.deps.geocode, parsed.location_query, 5)
         except Exception as exc:
             await gateway.send_text(event.chat_id, f"Ошибка: {exc}")
             return

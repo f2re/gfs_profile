@@ -7,7 +7,9 @@ from unittest.mock import patch
 
 import numpy as np
 
+from approach_settings import Settings
 from approach_viewer import mobile_data, viewer_html
+from approach_matrix import rank_directions
 
 
 class ApproachViewerTests(unittest.TestCase):
@@ -91,6 +93,48 @@ class ApproachViewerTests(unittest.TestCase):
         self.cube.weather["cloud_pct"] = cloud[..., 0]
         with self.assertRaisesRegex(ValueError, "cloud_pct"):
             viewer_html(self.cube, 55, 37, "Тест", "GFS")
+
+    @patch("approach_viewer._background", return_value=("AAAA", False))
+    def test_ceiling_thresholds_shared_by_both_views_before_rounding(self, _background):
+        shape = self.cube.ranks.shape
+        cloud = np.zeros(shape)
+        ceiling = np.zeros(shape)
+        # Adjacent values round to the same float32. Their colours must still differ.
+        ceiling[0, 0] = np.array([100.249999, 100.25, 450, 450.000001, np.inf, np.nan])[:, None]
+        ceiling[0, 1, 0] = -1
+        self.cube.weather = dict(ceiling_m=ceiling, cloud_pct=cloud, icing=cloud)
+        prefs = Settings(ceiling=(100.25, 450))
+        page = viewer_html(self.cube, 55, 37, "Тест", "GFS", prefs=prefs).decode()
+        scale = json.loads(page.split("const data=", 1)[1].split(";\n", 1)[0])["ceilingScale"]
+        mobile = mobile_data(self.cube, [], 55, 37, "Тест", prefs=prefs)
+        self.assertEqual(scale, mobile["ceilingScale"])
+        self.assertEqual(list(base64.b64decode(scale["bins"])[:7]), [0, 1, 1, 2, 3, 4, 4])
+        self.assertEqual(scale["labels"], [
+            "< 100,25 м", "100,25–450 м", "> 450 м", "Нет потолка", "Нет данных",
+        ])
+        self.assertIn("только у земли", scale["note"])
+        disabled = mobile_data(self.cube, [], 55, 37, "Тест", prefs=prefs.edit("ceiling=off"))
+        self.assertIn("отключён", disabled["ceilingScale"]["note"])
+        self.assertEqual(disabled["ceilingScale"]["bins"], scale["bins"])
+
+    def test_directions_rank_clear_then_total_keep_unknowns_and_selected_height(self):
+        rows = [dict(sector=s, height=h, status="blocked", selected=h == 750)
+                for s in range(12, 0, -1) for h in range(250, 5001, 250)]
+        for r in rows:
+            if r["sector"] in (1, 2, 4) and r["selected"]:
+                r["status"] = "clear"
+            elif r["sector"] == 4 and r["height"] == 500:
+                r["status"] = "yellow"
+            elif r["sector"] == 3:
+                r["status"] = "yellow"
+            elif r["sector"] == 5:
+                r["status"] = "unknown"
+        ranking = rank_directions(rows)
+        self.assertEqual(len(ranking), 12)
+        self.assertEqual([item["sector"] for item in ranking[:5]], [4, 1, 2, 3, 5])
+        self.assertEqual(ranking[0], dict(sector=4, height=750, clear=1, total=2, unknown=0))
+        self.assertEqual(ranking[4], dict(sector=5, height=750, clear=0, total=0, unknown=20))
+        self.assertFalse(rank_directions([]))
 
     @patch("approach_viewer._background", return_value=("AAAA", False))
     def test_time_matrix_retains_unknowns_and_replaces_static_time_png(self, _background):

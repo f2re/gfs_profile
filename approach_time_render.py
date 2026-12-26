@@ -142,7 +142,7 @@ def _summary(fig, track, markers, times):
         left, down = x+(j % 2)*2.38, 8.17 + (j//2)*.34
         _block(fig, left, down-.073, .16, .146, COLORS[key])
         _label(fig, left+.24, down, label, 10.5)
-    _label(fig, x, 8.89, "Штрихи — конвекция или ОЯП", 10.5, SUB)
+    _label(fig, x, 8.89, "Штрихи — Cb, ливень или гроза", 10.5, SUB)
     _label(fig, x, 9.13, "Точки — неполные данные", 10.5, SUB)
 
 

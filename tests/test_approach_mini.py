@@ -182,6 +182,77 @@ class MiniTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(response.json()["recent"]), 2)
             self.assertEqual((await self.post(pf, "calculate", recent_id="bad", lead=24)).status_code, 404)
 
+    async def test_signed_selection_still_uses_original_coordinates_after_another_nearby_choice(self):
+        from gfs_core import snap_to_gfs_grid
+
+        first = dict(lat=59.874, lon=30.31, label="Пункт А")
+        second = dict(lat=59.876, lon=30.31, label="Пункт Б")
+        self.assertNotEqual(snap_to_gfs_grid(first["lat"], first["lon"]),
+                            snap_to_gfs_grid(second["lat"], second["lon"]))
+        for platform in ("telegram", "max"):
+            with self.subTest(platform=platform), patch(
+                "messenger.approach_mini.make_result", return_value=gzip.compress(b"{}")
+            ) as compute:
+                async def submit(**args):
+                    response = await self.post(platform, "calculate", lead=24, **args)
+                    self.assertEqual(response.status_code, 200)
+                    await self.mini.jobs[platform, "77"].task
+                    return response.json()["recent"]
+
+                key = (await submit(point=first))[0]["id"]
+                self.assertEqual(len(await submit(point=second)), 2)
+                denied = await self.post(platform, "calculate", signed(platform, user=78), recent_id=key, lead=24)
+                self.assertEqual(denied.status_code, 404)
+                for _ in range(2):
+                    recent = await submit(recent_id=key)
+                    self.assertEqual(compute.call_args.args[0], first)
+                    self.assertEqual([p["lat"] for p in recent], [first["lat"], second["lat"]])
+                    self.assertEqual(recent[0]["id"], key)
+
+    async def test_concurrent_admission_fast_queue_cancel_and_isolated_results(self):
+        from messenger.runtime_resources import RuntimeResources
+        RuntimeResources.from_limits(gfs=2).configure_router(self.router)
+        hold = threading.Event()
+        started = threading.Event()
+        calls = []
+        lock = threading.Lock()
+
+        def build(point, *args):
+            with lock:
+                calls.append(point["lat"])
+                if len(calls) == 2:
+                    started.set()
+            hold.wait(10)
+            return gzip.compress(json.dumps(point).encode())
+
+        async def submit(i):
+            pf = "max" if i % 2 else "telegram"
+            res = await self.post(pf, "calculate", signed(pf, i), lead=24, point=dict(lat=i, lon=37))
+            return pf, str(i), res
+
+        with patch("messenger.approach_mini.make_result", side_effect=build):
+            try:
+                results = await asyncio.wait_for(asyncio.gather(*(submit(i) for i in range(1, 17))), 8)
+                self.assertTrue(all(r.status_code == 200 for _, _, r in results))
+                self.assertTrue(await asyncio.to_thread(started.wait, 2))
+                self.assertEqual(len(calls), 2)
+                self.assertEqual((await submit(17))[2].status_code, 429)
+                self.assertEqual((await submit(1))[2].status_code, 409)
+                pf, uid, resp = next(item for item in results if int(item[1]) not in calls)
+                job = self.mini.jobs[pf, uid]
+                await self.post(pf, "cancel", signed(pf, int(uid)), id=resp.json()["id"])
+                await asyncio.wait_for(asyncio.shield(job.task), 2)
+                self.assertEqual(job.state, "cancelled")
+                self.assertNotIn(int(uid), calls)
+                self.assertEqual((await submit(17))[2].status_code, 200)
+            finally:
+                hold.set()
+            await asyncio.gather(*(j.task for j in self.mini.jobs.values()))
+            for (_, owner), item in self.mini.jobs.items():
+                self.assertEqual(item.state, "done")
+                self.assertEqual(json.loads(gzip.decompress(item.result))["lat"], int(owner))
+            self.assertEqual(len(set(calls)), 16)
+
     async def test_validation_and_stop(self):
         params = dict(lead=24, point=dict(lat=55, lon=37))
         for extra in (dict(lead=122), dict(lead=True), dict(point=dict(lat=95, lon=0)),
