@@ -24,8 +24,8 @@ from route_weather_io import _download_region
 from weather_diagnostics import thunder_score
 
 HEIGHTS = (10, *range(250, 5001, 250))
-# Both NCEP parameter spellings occur in the inventory for liquid cloud water.
-_UPPER_VARS = ("TMP", "HGT", "UGRD", "VGRD", "SPFH", "CLWMR", "CLMR", "TCDC", "VVEL")
+# CLMR is an archive alias, not a second NOMADS GRIB Filter selector.
+_UPPER_VARS = ("TMP", "HGT", "UGRD", "VGRD", "SPFH", "CLWMR", "TCDC", "VVEL")
 _LOW_VARS = ("PRES", "HGT", "GUST", "VIS", "PRATE", "CPRAT", "CFRZR", "CSNOW",
              "TMP", "RH", "UGRD", "VGRD", "CAPE", "CIN", "TCDC")
 _LOW_LEVELS = ("surface", "10_m_above_ground", "2_m_above_ground", "cloud_ceiling",

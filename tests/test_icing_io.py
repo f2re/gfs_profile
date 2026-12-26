@@ -117,11 +117,9 @@ class IcingInputTests(unittest.TestCase):
     def test_new_cloud_water_inventory_name(self):
         index = index_text().replace(":CLWMR:", ":CLMR:")
         self.assertEqual(missing_index_fields(index, RUN), [])
-        query = parse_qs(urlparse(icing_subset_url(RUN, 24, DEFAULT_ICING_BBOX, cloud_var="CLMR")).query)
-        self.assertIn("var_CLMR", query)
-        self.assertNotIn("var_CLWMR", query)
         route = parse_qs(urlparse(icing_subset_url(RUN, 24, DEFAULT_ICING_BBOX)).query)
-        self.assertTrue({"var_CLWMR", "var_CLMR"} <= route.keys())
+        self.assertIn("var_CLWMR", route)
+        self.assertNotIn("var_CLMR", route)
         surface = icing_subset_url(RUN, 24, DEFAULT_ICING_BBOX, surface=True)
         self.assertNotIn("var_CLMR", surface)
         self.assertNotIn("var_CLWMR", surface)

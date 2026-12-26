@@ -99,20 +99,13 @@ def select_icing_run(request: IcingRequest, *, progress_callback=None,
     raise GfsProfileError("Не найден цикл с полным набором полей обледенения. " + last_error)
 
 
-def _icing_variables(cloud_var: str | None) -> tuple[str, ...]:
-    # Without a full index (e.g. route maps), request either inventory spelling.
-    if cloud_var is None:
-        return (*ATMOSPHERIC_VARIABLES, "CLMR")
-    return tuple(cloud_var if v == "CLWMR" else v for v in ATMOSPHERIC_VARIABLES)
-
-
-def icing_subset_url(run: GfsRun, lead: int, bbox, *, surface: bool = False,
-                     cloud_var: str | None = None) -> str:
+def icing_subset_url(run: GfsRun, lead: int, bbox, *, surface: bool = False) -> str:
+    # NOMADS filter selectors are independent of archive inventory aliases.
     west, east, south, north = bbox
     query = {"file": run_file_name(run.cycle, lead), "dir": run_dir(run.date, run.cycle),
              "subregion": "", "leftlon": f"{west:.3f}", "rightlon": f"{east:.3f}",
              "bottomlat": f"{south:.3f}", "toplat": f"{north:.3f}"}
-    for variable in SURFACE_VARIABLES if surface else _icing_variables(cloud_var):
+    for variable in SURFACE_VARIABLES if surface else ATMOSPHERIC_VARIABLES:
         query[f"var_{variable}"] = "on"
     if surface:
         query["lev_surface"] = "on"
@@ -446,9 +439,7 @@ def load_icing_input(request: IcingRequest, *, progress_callback=None, cancel_ev
             index = read_icing_index(run, r.lead, cancel_event)
         _emit(progress_callback, "run", f"GFS {run.date} {run.cycle} UTC · +{r.lead} ч",
               run_date=run.date, run_cycle=run.cycle)
-        cloud_var = next((v for v in ("CLMR", "CLWMR")
-                          if all(f":{v}:{p} mb:" in index for p in ICING_LEVELS_HPA)), None)
-        urls = [icing_subset_url(run, r.lead, r.bbox, cloud_var=cloud_var),
+        urls = [icing_subset_url(run, r.lead, r.bbox),
                 icing_subset_url(run, r.lead, r.bbox, surface=True)]
         try:
             for path, url in zip(paths, urls):
@@ -458,7 +449,7 @@ def load_icing_input(request: IcingRequest, *, progress_callback=None, cancel_ev
             inputs = read_icing_grib(*paths, run, r.lead, r.bbox, cancel_event=cancel_event)
             metadata = {"schema": RAW_SCHEMA, "run_date": run.date, "run_cycle": run.cycle,
                         "lead": r.lead, "bbox": r.bbox, "levels_hpa": ICING_LEVELS_HPA,
-                        "atmospheric_variables": _icing_variables(cloud_var),
+                        "atmospheric_variables": ATMOSPHERIC_VARIABLES,
                         "surface_variables": SURFACE_VARIABLES,
                         "source_urls": urls, "retrieved_utc": now_utc().isoformat(),
                         "source_index_sha256": hashlib.sha256(index.encode()).hexdigest(),
