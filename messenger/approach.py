@@ -15,6 +15,7 @@ from .contracts import MessengerGateway, NormalizedEvent, UiButton, UiKeyboard
 
 LOG = logging.getLogger(__name__)
 RADII_KM = ("100", "200", "300", "500")
+HEIGHTS_M = ("500", "1000", "1500", "2000", "3000", "5000")
 SETTINGS_LABEL = "⚙️ Дальность и критерии"
 OPEN = encode_callback("product", "open", "approach")
 SETTINGS = UiButton(SETTINGS_LABEL, "callback", encode_callback("approach", "settings"))
@@ -37,9 +38,11 @@ async def show_settings(event: NormalizedEvent, gateway: MessengerGateway, argum
         text = "Настройки подлёта временно недоступны. Повторите /approach_settings."
     presets = [UiButton(f"{v} км", "callback", encode_callback("approach", "radius", v))
                for v in RADII_KM]
+    heights = [UiButton(f"{v} м", "callback", encode_callback("approach", "height", v))
+               for v in HEIGHTS_M]
     back = (UiButton("🕒 К выбору срока", "callback", encode_callback("approach", "leadpage", f"{point_token}.0"))
             if point_token else UiButton("🧭 Направления подлёта", "callback", OPEN))
-    keyboard = UiKeyboard.from_rows([presets[:2], presets[2:], [back, HOME]])
+    keyboard = UiKeyboard.from_rows([presets[:2], presets[2:], heights[:3], heights[3:], [back, HOME]])
     if event.event_type == "CALLBACK" and event.message_id and argument:
         try:
             await gateway.edit_text(event.chat_id, event.message_id, text, keyboard=keyboard)
@@ -142,16 +145,19 @@ class ApproachJobs:
             if job.cancel.is_set():
                 await edit("Расчёт подлёта отменён.", RESULT_KEYS)
                 return
-            job.text = header + "Отправляю карту, разрезы и CSV…"
+            job.text = header + "Отправляю карту, разрезы и таблицы…"
             with TemporaryDirectory(prefix="gfs-approach-") as folder:
                 for name, data, caption in (
-                    ("approach.png", result.map_png, "🧭 Направления подлёта · GFS"),
+                    ("approach.png", result.map_png, "🧭 Подлёт · 🟢 сильный сигнал · 🟡 средний · 🔴 без срабатываний"),
                     ("approach_sections.png", result.sections_png, "Разрезы по азимутам · высота над землёй"),
-                    ("approach.csv", result.csv_bytes, "CSV · азимут, удаление, высота и критерии"),
+                    ("approach.csv", result.csv_bytes, "CSV · оси, доли цветов в секторах и связность"),
+                    ("approach.zip", result.bundle, "Карта по высотам и все ячейки · распакуйте ZIP и откройте approach.html"),
                 ):
                     if job.cancel.is_set():
                         await edit("Отправка остановлена.", RESULT_KEYS)
                         return
+                    if not data:
+                        continue
                     path = Path(folder) / name
                     path.write_bytes(data)
                     if path.suffix == ".png":

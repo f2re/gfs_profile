@@ -35,7 +35,7 @@ class ApproachMessengerTests(unittest.IsolatedAsyncioTestCase):
             RouterDependencies(geocode=self.geocode, latest_run_for_lead=lambda lead: self.run),
             recipes=UserRecipeStore(db), progress_interval_seconds=0.25)
         self.build = self.enterContext(patch("approach_product.build_approach",
-                                            return_value=ApproachResult("готово", b"map", b"sections", b"csv")))
+                                            return_value=ApproachResult("готово", b"map", b"sections", b"csv", b"zip")))
         self.addAsyncCleanup(self.router.approaches.shutdown)
 
     @staticmethod
@@ -92,7 +92,8 @@ class ApproachMessengerTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(self.build.call_args.args[-2:], (platform, "42"))
                 self.assertEqual(self.build.call_args.kwargs["run"], self.run)
                 self.assertEqual(gateway.send_image.await_count, 2)
-                self.assertEqual(gateway.send_file.call_args.kwargs["filename"], "approach.csv")
+                self.assertEqual([a.kwargs["filename"] for a in gateway.send_file.await_args_list],
+                                 ["approach.csv", "approach.zip"])
                 self.assertFalse(gateway.send_file.call_args.args[1].exists())
 
     async def test_direct_ambiguous_point_coords_and_settings(self):
@@ -105,6 +106,8 @@ class ApproachMessengerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("55.0000, 37.0000", gateway.edit_text.call_args.args[2])
         await self.send(gateway, "/approach_settings cross=5:8")
         await self.send(gateway, payload=encode_callback("approach", "radius", 200))
+        await self.send(gateway, payload=encode_callback("approach", "height", 2000))
+        self.assertEqual(operator_settings("max", "42").height, 2000)
         self.assertEqual(operator_settings("max", "42").cross, (5, 8))
         self.assertEqual(operator_settings("max", "42").radius, 200)
         self.assertEqual(operator_settings("vk", "42").radius, 300)
@@ -245,4 +248,5 @@ class ApproachMessengerTests(unittest.IsolatedAsyncioTestCase):
         await self.router.approaches.wait_idle()
         self.assertEqual(self.build.call_args.args, (55.75, 37.62, 24, "Москва", "telegram", "42"))
         self.assertEqual(bot.send_photo.await_count, 2)
-        self.assertEqual(bot.send_document.call_args.kwargs["filename"], "approach.csv")
+        self.assertEqual([a.kwargs["filename"] for a in bot.send_document.await_args_list],
+                         ["approach.csv", "approach.zip"])

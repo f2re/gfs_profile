@@ -26,6 +26,7 @@ LIMITS = {
 @dataclass(frozen=True)
 class Settings:
     radius: int = 300
+    height: int = 1000
     head: tuple[float, float] = (10, 15)
     cross: tuple[float, float] = (4, 7)
     ceiling: tuple[float, float] = (200, 400)
@@ -41,7 +42,11 @@ class Settings:
             key, sep, value = token.partition("=")
             if not sep or not value:
                 raise ValueError("Пример команды /approach_settings radius=300 head=10:15")
-            if key == "radius":
+            if key == "height":
+                if not value.isdecimal() or len(value) > 4 or int(value) not in (10, *range(250, 5001, 250)):
+                    raise ValueError("Высота карты — 10 м или 250…5000 м с шагом 250 м.")
+                values[key] = int(value)
+            elif key == "radius":
                 if not value.isdecimal() or len(value) > 3 or not 50 <= int(value) <= 500 or int(value) % 10:
                     raise ValueError("Радиус от 50 до 500 км с шагом 10 км.")
                 values[key] = int(value)
@@ -70,7 +75,7 @@ class Settings:
         return Settings(**{**values, "disabled": tuple(sorted(disabled))})
 
     def parameters(self) -> str:
-        result = [f"radius={self.radius}"]
+        result = [f"radius={self.radius}", f"height={self.height}"]
         for key in LIMITS:
             a, b = getattr(self, key)
             result.append(f"{key}={a:g}:{b:g}")
@@ -109,7 +114,8 @@ def settings_text(platform, user_id, argument="") -> str:
     except (OSError, sqlite3.Error):
         return "Настройки сейчас недоступны. Повторите попытку позже."
     lines = ["🧭 Направления подлёта" + (" • сохранено" if argument.strip() else ""),
-             f"Радиус {prefs.radius} км • 12 направлений • до 5 км над землёй",
+             f"Радиус {prefs.radius} км • карта {prefs.height} м над землёй",
+             "Срез карты • height=10 или 250…5000 с шагом 250 м",
              "🟡 Диапазоны с границами включительно"]
     for key, (label, unit, _, _) in LIMITS.items():
         a, b = getattr(prefs, key)
@@ -119,7 +125,7 @@ def settings_text(platform, user_id, argument="") -> str:
     lines.extend(f"{label} {key}={'off' if key in prefs.disabled else 'on'}" for key, label in HAZARDS.items())
     lines.extend(["🔴 Все включённые условия ниже порога срабатывания. Серый • неполные данные.",
                   "", "Изменить один или несколько параметров",
-                  "/approach_settings radius=200 cross=5:8 mist=off",
+                  "/approach_settings radius=200 height=750 cross=5:8",
                   "Для любого условия доступны on и off.",
                   "Вернуть исходные значения /approach_settings reset"])
     return "\n".join(lines)
