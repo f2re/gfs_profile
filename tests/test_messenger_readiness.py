@@ -27,6 +27,13 @@ class MessengerReadinessTests(unittest.TestCase):
             with self.subTest(enabled=enabled):
                 readiness.validate_readiness(health(enabled=enabled))
 
+    def test_running_revision_must_match_even_on_http_200(self):
+        expected = "a" * 40
+        for other in (None, "b" * 40, "a" * 7):
+            with self.assertRaises(readiness.ReadinessError):
+                readiness.validate_readiness(dict(health(), source_rev=other), expected_revision=expected)
+        readiness.validate_readiness(dict(health(), source_rev=expected), expected_revision=expected)
+
     def test_http_200_degraded_runtime_is_not_successful_deployment(self):
         payload = health()
         payload["status"] = "degraded"

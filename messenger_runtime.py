@@ -5,6 +5,8 @@ from feature_flags import weathernext3_enabled
 """Production single-process Telegram + MAX + VK + web/API runtime."""
 
 import logging
+import os
+import re
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -18,9 +20,13 @@ from messenger.scheduler import MessengerScheduler, ScheduleExecutor
 from messenger.platform_config import PlatformStatus, platform_statuses
 from messenger.runtime_resources import RuntimeResources, get_runtime_resources
 from messenger.approach_mini import MiniApp
+from messenger.mini_launch import launch_config
 from messenger.webhooks import MessengerWebhookService
 
 LOG = logging.getLogger(__name__)
+# Read once at process startup. An install-state file can outlive the running code.
+_revision = os.getenv("GFS_RUNTIME_REVISION", "")
+SOURCE_REV = _revision if re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", _revision) else None
 RESOURCES = get_runtime_resources()
 if weathernext3_enabled():
     from messenger.weathernext3_router import WeatherNext3MessengerRouter
@@ -164,8 +170,8 @@ async def health() -> dict[str, object]:
         "runtime": "multi-messenger",
         "platforms": {name: item.get("state") == "ready" for name, item in states.items()},
         "platform_status": states,
-        "products": ["profile", "aero", "windgram", "cloudgram", "map", "icing", "meteogram", "route"],
-        "features": ["saved_recipes", "settings", "schedules"],
+        "products": ["profile", "aero", "windgram", "cloudgram", "map", "icing", "meteogram", "route", "approach"],
+        "features": ["saved_recipes", "settings", "schedules", "location_history"],
         "scheduler": {"last_error": SCHEDULER.last_error},
         "resources": RESOURCES.snapshot(),
     }
@@ -180,7 +186,13 @@ async def health() -> dict[str, object]:
 async def ready():
     if not bool(getattr(app.state, "runtime_ready", False)):
         return JSONResponse(status_code=503, content={"status": "starting", "runtime": "multi-messenger"})
-    return await health()
+    payload = await health()
+    payload["source_rev"] = SOURCE_REV
+    payload["mini_app_launch"] = {
+        name: bool(payload["platforms"].get(name) and launch_config(name))
+        for name in ("telegram", "max")
+    }
+    return payload
 
 
 if weathernext3_enabled():

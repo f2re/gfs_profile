@@ -310,6 +310,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=$INSTALL_DIR
+Environment="GFS_RUNTIME_REVISION=$rollout_rev"
 EnvironmentFile=$ENV_FILE
 ExecStart=$VENV_DIR/bin/python $INSTALL_DIR/messenger_launcher.py
 Restart=always
@@ -337,13 +338,14 @@ start_service() {
 wait_runtime_ready() {
   [[ "$NO_START" -eq 0 ]] || return 0
   runtime_enabled || return 0
-  local host port url attempt
+  local host port url attempt expected_rev
+  expected_rev="$(git_rev)" || fail "Не удалось определить ожидаемую версию runtime"
   host="$(get_env_value MESSENGER_RUNTIME_HOST "$ENV_FILE")"; host="${host:-127.0.0.1}"
   port="$(get_env_value MESSENGER_RUNTIME_PORT "$ENV_FILE")"; port="${port:-8081}"
   [[ "$host" == "0.0.0.0" || "$host" == "::" ]] && host="127.0.0.1"
   url="http://${host}:${port}/ready"
   for attempt in {1..20}; do
-    if run_with_env "$VENV_DIR/bin/python" "$INSTALL_DIR/messenger_readiness.py" "$url" --timeout 2 >/dev/null 2>&1; then
+    if run_with_env "$VENV_DIR/bin/python" "$INSTALL_DIR/messenger_readiness.py" "$url" --expect-revision "$expected_rev" --timeout 2 >/dev/null 2>&1; then
       success "Runtime и все включённые мессенджеры готовы: $url"
       return 0
     fi
@@ -388,6 +390,7 @@ register_webhooks() {
 write_state() {
   local candidate_rev confirmed_rev pending_rev deploy_status tmp
   candidate_rev="$(git_rev)" || fail "Не удалось подтвердить commit; состояние установки не записано"
+  [[ "${rollout_rev:-$candidate_rev}" == "$candidate_rev" ]] || fail "Версия checkout изменилась во время установки"
   confirmed_rev="$candidate_rev"; pending_rev=""; deploy_status="complete"
   if (( NO_START || SKIP_COMMANDS || SKIP_WEBHOOKS )); then
     deploy_status="partial"; pending_rev="$candidate_rev"
@@ -434,6 +437,8 @@ main() {
   confirm "Установить $APP_NAME в $INSTALL_DIR?" || fail "Отменено"
   install_system_packages
   ensure_service_user
+  local rollout_rev
+  rollout_rev="$(git_rev)" || fail "Не удалось определить версию перед копированием"
   copy_project
   create_venv
   configure_env

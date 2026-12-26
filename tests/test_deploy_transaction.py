@@ -86,7 +86,7 @@ systemctl() {
 }
 run_with_env() {
   case "${2:-}" in
-    */messenger_readiness.py) trace ready; [[ "$TEST_FAIL_PHASE" != readiness ]] ;;
+    */messenger_readiness.py) [[ "$4" == --expect-revision && "$5" == "$TEST_NEW_REV" ]] || return 96; trace ready; [[ "$TEST_FAIL_PHASE" != readiness ]] ;;
     */register_messenger_commands.py)
       trace "commands${3:+:$3}"
       [[ "$TEST_FAIL_PHASE" != commands ]]
@@ -260,7 +260,7 @@ run_root() { if [[ "$1" == chown ]]; then return 0; fi; "$@"; }
 systemctl() { trace "$1"; }
 run_with_env() {
   case "${2:-}" in
-    */messenger_readiness.py) trace ready ;;
+    */messenger_readiness.py) [[ "$4" == --expect-revision && "$5" == "$TEST_NEW_REV" ]] || return 96; trace ready ;;
     */register_messenger_commands.py)
       trace commands
       [[ "$TEST_FAIL_PHASE" != commands ]]
