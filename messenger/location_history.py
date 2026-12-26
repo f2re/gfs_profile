@@ -105,7 +105,8 @@ def point_by_id(router: Any, platform: str, user_id: str | int, location_id: Any
     return None
 
 
-async def recent_rows(router: Any, event: NormalizedEvent, product: str, limit: int = 4) -> list[list[UiButton]]:
+async def recent_rows(router: Any, event: NormalizedEvent, product: str, limit: int = 4, *,
+                      exclude: GeoPoint | None = None) -> list[list[UiButton]]:
     if not private_chat(event):
         return []
     points = await asyncio.to_thread(recent_points, router, event.platform, event.user_id, limit)
@@ -116,6 +117,7 @@ async def recent_rows(router: Any, event: NormalizedEvent, product: str, limit: 
     buttons = [
         UiButton(label, "text") if reply else UiButton(label, "callback", encode_callback(product, "recent", p["id"]))
         for label, p in zip(labels, points)
+        if exclude is None or (p["lat"], p["lon"]) != (exclude.lat, exclude.lon)
     ]
     # Keep long place names readable. VK's inline keyboard has a tighter row budget.
     rows: list[list[UiButton]] = []

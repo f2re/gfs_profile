@@ -11,6 +11,7 @@ from threading import Lock
 from typing import Any, Callable
 
 from geocode import GeoPoint
+from gfs_core import GfsProfileError
 
 from .location_history import recent_rows
 from .product_locations import pick_recent, save_choice
@@ -169,7 +170,7 @@ class RouteMessengerRouter(RouteMapMessengerRouter):
         await gateway.send_text(
             event.chat_id, f"Старт: {point.label}. Выберите пункт назначения или введите город или координаты.",
             keyboard=menu_keyboard([[UiButton("📍 Финиш из геолокации", "request_location")],
-                                    *await recent_rows(self, event, "route_to")]),
+                                    *await recent_rows(self, event, "route_to", exclude=point)]),
         )
 
     async def _callback(self, event: NormalizedEvent, gateway: MessengerGateway) -> None:
@@ -281,9 +282,14 @@ class RouteMessengerRouter(RouteMapMessengerRouter):
 
     async def _send_route_card(self, event: NormalizedEvent, gateway: MessengerGateway, origin: GeoPoint, destination: GeoPoint, params: dict[str, Any]) -> None:
         p = _route_params(params)
+        try:
+            text = _route_card_text(origin, destination, p)
+        except GfsProfileError as exc:
+            await gateway.send_text(event.chat_id, f"Уточните маршрут. {exc}")
+            return
         state_params = route_recipe_params(origin, destination, p)
         self.sessions.set(event.platform, event.user_id, event.chat_id, FlowState(product="route", step="params", params=state_params))
-        await gateway.send_text(event.chat_id, _route_card_text(origin, destination, p), keyboard=_route_keyboard(p))
+        await gateway.send_text(event.chat_id, text, keyboard=_route_keyboard(p))
 
     async def _send_route_recipe(self, event: NormalizedEvent, gateway: MessengerGateway, recipe: UserRecipe) -> None:
         endpoints = _recipe_endpoints(recipe)

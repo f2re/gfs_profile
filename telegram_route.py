@@ -332,15 +332,17 @@ def _route_owner(update: Update) -> int:
     return user if user > 0 and chat == user else 0
 
 
-async def route_point_keyboard(update: Update, *, destination: bool = False) -> InlineKeyboardMarkup:
+async def route_point_keyboard(update: Update, *, origin: GeoPoint | None = None) -> InlineKeyboardMarkup:
     """Resolve buttons by owned database ID so changing recent order is harmless."""
     from messenger.location_history import recent_points
 
     owner = _route_owner(update)
     points = await asyncio.to_thread(recent_points, None, "telegram", owner) if owner else []
-    role, title = ("to", "Финиш") if destination else ("from", "Старт")
+    role, title = ("to", "Финиш") if origin else ("from", "Старт")
     rows = []
     for item in points:
+        if origin and (item["lat"], item["lon"]) == (origin.lat, origin.lon):
+            continue
         label = item["label"][:36]
         if sum(p["label"][:36] == label for p in points) > 1:
             label = f"{item['lat']:.4f}, {item['lon']:.4f}"
@@ -358,7 +360,7 @@ async def _add_route_point(update, context, state, point: GeoPoint) -> None:
     if not state.get("origin"):
         state["origin"] = _pack_point(point)
         await send(f"Старт: {point.label}. Выберите финиш или отправьте город, координаты либо геолокацию.",
-                   reply_markup=await route_point_keyboard(update, destination=True))
+                   reply_markup=await route_point_keyboard(update, origin=point))
         return
     origin = _unpack_point(state["origin"])
     parsed = ParsedRouteRequest(origin.label, point.label, int(state["lead"]), int(state["speed"]),
@@ -478,7 +480,7 @@ async def route_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             await _add_route_point(update, context, state, point)
         except (ValueError, GfsProfileError) as exc:
             await query.edit_message_text(f"Уточните пункт назначения: {exc}",
-                                          reply_markup=await route_point_keyboard(update, destination=True))
+                                          reply_markup=await route_point_keyboard(update, origin=_unpack_point(state["origin"])))
         return
     if not isinstance(state, dict) or state.get("step") != "settings":
         await query.edit_message_text("Сценарий маршрута устарел. Начните заново: /route", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🏠 Меню", callback_data="prefs:home")]]))

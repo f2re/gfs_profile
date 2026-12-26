@@ -151,6 +151,7 @@ class ProductHistory(unittest.IsolatedAsyncioTestCase):
                                      {55.75, 56.86, 59.94})
                     prompt = await self.send(platform, "/" + product)
                     destination = await self.choose(prompt, "56.8600")
+                    self.assertFalse(any("56.8600" in b.text for b in self.buttons(destination)))
                     await self.choose(destination, "Москва")
                     state = self.router.sessions.get(platform, "42", "42")
                     self.assertEqual((state.product, state.step), (product, "params"))

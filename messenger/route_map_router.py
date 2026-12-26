@@ -183,7 +183,7 @@ class RouteMapMessengerRouter(MeteogramMessengerRouter):
         await gateway.send_text(
             event.chat_id, f"Старт: {point.label}. Выберите пункт назначения или введите город или координаты.",
             keyboard=menu_keyboard([[UiButton("📍 Финиш из геолокации", "request_location")],
-                                    *await recent_rows(self, event, "rmq")]),
+                                    *await recent_rows(self, event, "rmq", exclude=point)]),
         )
 
     async def _route_map_resolve(self,event,gateway,text,direct=False):
