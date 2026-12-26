@@ -1,5 +1,6 @@
 """Exercise real selection handlers and SQLite without downloading model data."""
 from __future__ import annotations
+from contextlib import ExitStack
 
 import os
 import tempfile
@@ -30,9 +31,11 @@ class ProductHistory(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
         self.db = Path(directory.name) / "messengers.db"
-        self.enterContext(patch.object(telegram_user_state, "DEFAULT_DB_PATH", self.db.with_name("telegram.db")))
-        self.enterContext(patch.dict(os.environ, {"WEATHERNEXT3_ENABLED": "1"}))
+        self.stack.enter_context(patch.object(telegram_user_state, "DEFAULT_DB_PATH", self.db.with_name("telegram.db")))
+        self.stack.enter_context(patch.dict(os.environ, {"WEATHERNEXT3_ENABLED": "1"}))
         self.geocode = Mock(side_effect=lambda q, limit: [MOSCOW, TVER] if q == "Выбор" else [MOSCOW])
         self.restart()
 

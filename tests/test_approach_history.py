@@ -1,5 +1,6 @@
 """Persistent point selection across independent chat routers and processes."""
 from __future__ import annotations
+from contextlib import ExitStack
 
 import asyncio
 import json
@@ -32,10 +33,12 @@ class ApproachHistory(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
         self.db = Path(directory.name) / "messengers.db"
         self.telegram_db = Path(directory.name) / "telegram.db"
-        self.enterContext(patch.object(telegram, "DEFAULT_DB_PATH", self.telegram_db))
-        self.enterContext(patch.dict(os.environ, {
+        self.stack.enter_context(patch.object(telegram, "DEFAULT_DB_PATH", self.telegram_db))
+        self.stack.enter_context(patch.dict(os.environ, {
             "MESSENGER_PREFERENCES_DB": str(self.db), "TELEGRAM_PREFERENCES_DB": str(self.telegram_db),
             "APPROACH_MINI_MODE": "off",
         }))
@@ -105,8 +108,8 @@ class ApproachHistory(unittest.IsolatedAsyncioTestCase):
     async def test_native_telegram_back_and_reopen(self):
         remember_point(self.router, "telegram", "42", GeoPoint(55.75, 37.62, "Москва"))
         self.restart()
-        self.enterContext(patch.object(telegram_approach, "_ROUTER", self.router))
-        start = self.enterContext(patch("telegram_bot.start", new_callable=AsyncMock))
+        self.stack.enter_context(patch.object(telegram_approach, "_ROUTER", self.router))
+        start = self.stack.enter_context(patch("telegram_bot.start", new_callable=AsyncMock))
         bot = AsyncMock()
         bot.send_message.return_value = SimpleNamespace(message_id=30)
         context = SimpleNamespace(user_data={}, bot=bot)
