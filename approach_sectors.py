@@ -11,10 +11,12 @@ import math
 import numpy as np
 
 from approach_product import GEOD, RANK, classify, diagnose, radial_geometry
-from approach_settings import HAZARDS, LIMITS
+from approach_settings import HAZARDS, LIMITS, SURFACE_HAZARDS
 from gfs_core import GfsProfileError
 
-COLUMN = ("cb", "showers", "thunder", "severe")
+COLUMN = ("cb", "showers", "thunder")
+# Preserve columns and ordering in existing CSV and viewer data.
+CONTEXT_FLAGS = COLUMN + SURFACE_HAZARDS
 LABELS = tuple(value[0] for value in LIMITS.values()) + tuple(HAZARDS.values())
 _BITS = {label: 1 << i for i, label in enumerate(LABELS)}
 PATH_NAMES = ("путь не найден", "до центра с жёлтыми участками", "до центра без срабатываний", "нет оценки")
@@ -53,7 +55,7 @@ def weather_fields(profiles, shape):
         out[key] = np.array([[get(row) for row in col] for col in profiles], float).reshape(shape)
     out["turbulence"][..., 0] = np.nan
     for key in ("ceiling_m", "vis_m", "precip_mmh", "gust_ms", "conv_mmh", "cape_jkg",
-                "terrain_m", *COLUMN, "fog", "mist", "blizzard"):
+                "terrain_m", *CONTEXT_FLAGS):
         values = [p[0]["hazards"].get(key) if key in HAZARDS else p[0].get(key) for p in profiles]
         out[key] = np.broadcast_to(np.array(values, float).reshape(*shape[:-1], 1), shape)
     return out

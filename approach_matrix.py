@@ -19,7 +19,7 @@ CODES = {
     "temp": ("Т", "Низкая температура"),
     "icing": ("Лёд", "Обледенение"), "turbulence": ("Блт", "Болтанка"),
     "cb": ("Cb", "Кучево-дождевые облака"), "thunder": ("Г", "Гроза"),
-    "severe": ("ОЯ", "Опасное явление"), "showers": ("Лв", "Ливень"),
+    "showers": ("Лв", "Ливень"),
     "vertical": ("↕", "Набор / снижение"), "bounds": ("Выс", "Вне 250–5000 м"),
     "finish": ("Ц", "Высота в центре"), "missing": ("?", "Не хватает данных"),
     "limit": ("Нп", "Проверка не завершена"),
@@ -108,13 +108,6 @@ def evidence_lines(row, prefs=None):
         extra = (f"облачность {_num(sample['conv_cloud_pct'])} %" if code == "cb" and "conv_cloud_pct" in sample
                  else f"осадки {_num(sample['precip_mmh'])} мм/ч" if "precip_mmh" in sample else "конвекция")
         return f"{name} · балл {value:g} · порог {threshold}", f"Весь столб · {extra}"
-    if code == "severe":
-        if sample.get("gust_ms", 0) >= 25:
-            return f"Порыв {_num(sample['gust_ms'])} м/с · порог 25 м/с", "Критерий ОЯП для всего столба"
-        if sample.get("precip_mmh", 0) >= 30:
-            return f"Осадки {_num(sample['precip_mmh'])} мм/ч · порог 30 мм/ч", "Критерий ОЯП для всего столба"
-        if sample.get("freezing_rain", 0) >= .5:
-            return f"Замерзающий дождь · CFRZR {_num(sample['freezing_rain'])} ≥ 0,5", "Критерий ОЯП для всего столба"
     return cause_text(row, prefs), ""
 
 
@@ -144,8 +137,6 @@ def detail(row, prefs=None):
         extent = "Минимум" if code == "temp" else "Максимум"
         if code in ("bounds", "vertical"):
             extent = "Наибольшее отклонение" if code == "bounds" else "Максимум по модулю"
-        if code == "severe":
-            extent = "Пример"
         cause = f"{cause} · {extent} по критерию. Срабатываний {row['affected']} из {row['attempts']} переходов"
     return f"{label} {km+10}–{km} км от центра · {cause}"
 
@@ -302,6 +293,21 @@ def _height_ranges(heights):
     return ", ".join(str(a) if a == b else f"{a}–{b}" for a, b in spans)
 
 
+def rank_directions(rows):
+    """Count starting heights, keeping unassessed cases separate from failed ones."""
+    counts = {}
+    examples = {}
+    for row in rows:
+        sector = int(row["sector"])
+        counts.setdefault(sector, Counter())[row["status"]] += 1
+        if row["selected"]:
+            examples[sector] = int(row["height"])
+    result = [dict(sector=s, height=examples[s], clear=c["clear"],
+                   total=c["clear"] + c["yellow"], unknown=c["unknown"])
+              for s, c in counts.items() if s in examples]
+    return sorted(result, key=lambda item: (-item["clear"], -item["total"], item["sector"]))
+
+
 def matrix_summary(rows, prefs):
     counts = Counter(r["status"] for r in rows)
     total = counts["clear"] + counts["yellow"]
@@ -315,9 +321,13 @@ def matrix_summary(rows, prefs):
         if r["track"] is not None:
             hits.setdefault(r["sector"], []).append(r["height"])
     if hits:
-        lines.append("\nПуть до центра · высоты входа с шагом 250 м")
-        for sector, heights in hits.items():
-            lines.append(f"№{sector:02} · {sector_direction(sector)} {(sector-1)*30:03}° — {_height_ranges(heights)} м")
+        lines.append("\nВысоты входа · без срабатываний / всего до центра")
+        for entry in rank_directions(rows):
+            sector = entry["sector"]
+            if sector not in hits:
+                continue
+            lines.append(f"№{sector:02} · {sector_direction(sector)} {(sector-1)*30:03}° — "
+                         f"{_height_ranges(hits[sector])} м · {entry['clear']}/{entry['total']}")
     blocked = Counter(r["code"] for r in rows if r["status"] == "blocked" and r["code"])
     if blocked:
         code, n = blocked.most_common(1)[0]
