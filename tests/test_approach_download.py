@@ -28,6 +28,7 @@ class ApproachDownloadTests(unittest.TestCase):
     def setUp(self):
         stack = ExitStack()
         self.addCleanup(stack.close)
+        stack.enter_context(patch("icing_io._split_hint", (None, 0.0)))
         self.root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         for module in ("icing_io", "route_weather_io"):
             stack.enter_context(patch(module + ".CACHE_DIR", self.root))
@@ -62,6 +63,23 @@ class ApproachDownloadTests(unittest.TestCase):
         self.assertTrue({"var_CLMR", "var_CLWMR", "var_VVEL", "lev_850_mb"} <= pressure.keys())
         self.assertTrue({"lev_cloud_ceiling", "lev_surface", "var_RH", "var_CPRAT"} <= surface.keys())
         self.assertEqual(len(list(self.root.rglob("*.grib2"))), 1)
+
+    def test_skip_failed_filter_only_for_same_area_cycle_and_short_window(self):
+        self.get.side_effect = [response(500)] + [response(200, framed_bytes()) for _ in range(7)]
+        points = [(57.25, 25.), (62.75, 35.75)]
+        with patch("icing_io.time.monotonic", return_value=100):
+            self.fetch()
+            approach_data.fetch_approach(points, 25, run=self.cycle)
+            approach_data.fetch_approach([(60., 30.)], 26, run=self.cycle)
+            approach_data.fetch_approach(points, 26, run=GfsRun("20261226", "06"))
+        with patch("icing_io.time.monotonic", return_value=401):
+            approach_data.fetch_approach(points, 27, run=self.cycle)
+        queries = [parse_qs(urlsplit(c.args[0]).query) for c in self.get.call_args_list]
+        self.assertEqual([("lev_surface" in q, "lev_850_mb" in q) for q in queries],
+                         [(True, True), (False, True), (True, False), (False, True), (True, False),
+                          (True, True), (True, True), (True, True)])
+        for q in queries[3:5]:
+            self.assertEqual(q["file"], ["gfs.t00z.pgrb2.0p25.f025"])
 
     def test_bad_second_part_does_not_publish_first(self):
         self.get.side_effect = [response(500), response(200, framed_bytes()), response(200, b"<html>")]

@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
 from typing import Callable
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import numpy as np
 import requests
@@ -198,6 +198,15 @@ def cache_lock(key: str, *, cancel_event=None):
 
 _filter_lock = threading.Lock()
 _next_filter_at = 0.0
+# Only remember the last successful recovery, never the fields themselves.
+_split_hint = (None, 0.0)
+
+
+def _filter_group(url):
+    parts = urlsplit(url)
+    # The directory pins the date/cycle. Only the lead-specific filename changes.
+    return (parts.netloc, parts.path,
+            tuple((k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k != "file"))
 
 
 def _pace_filter(url, cancel_event, progress_callback):
@@ -277,6 +286,13 @@ def _download_parts(urls, path, *, progress_callback, cancel_event):
 
 
 def _download(url: str, path: Path, *, progress_callback=None, cancel_event=None, split_urls=()) -> None:
+    global _split_hint
+    if split_urls:
+        group = _filter_group(url)
+        previous, expires = _split_hint
+        if group == previous and time.monotonic() < expires:
+            return _download_parts(split_urls, path, progress_callback=progress_callback,
+                                   cancel_event=cancel_event)
     for attempt in range(2):
         try:
             _download_once(url, path, progress_callback=progress_callback, cancel_event=cancel_event)
@@ -288,8 +304,10 @@ def _download(url: str, path: Path, *, progress_callback=None, cancel_event=None
             response = getattr(cause, "response", None)
             status = getattr(response, "status_code", None)
             if split_urls and (status in (413, 414) or (status is not None and status >= 500)):
-                return _download_parts(split_urls, path, progress_callback=progress_callback,
-                                       cancel_event=cancel_event)
+                _download_parts(split_urls, path, progress_callback=progress_callback,
+                                cancel_event=cancel_event)
+                _split_hint = (group, time.monotonic() + 300)
+                return
             transient = isinstance(cause, requests.RequestException) and (status is None or status == 429 or status >= 500)
             if attempt or not transient:
                 raise
