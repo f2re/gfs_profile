@@ -20,6 +20,9 @@ def _keyboard_attachment(keyboard: UiKeyboard | None) -> dict[str, Any] | None:
                 rendered.append({"type": "callback", "text": button.text, "payload": button.payload})
             elif button.action == "request_location":
                 rendered.append({"type": "request_geo_location", "text": button.text})
+            elif button.action == "mini_app":
+                rendered.append({"type": "open_app", "text": button.text, "web_app": button.url,
+                                 **({"payload": button.payload} if button.payload else {})})
             elif button.action == "link":
                 rendered.append({"type": "link", "text": button.text, "url": button.url})
             elif button.action == "text":

@@ -391,7 +391,7 @@ class MessengerRouter:
             self.sessions.set(event.platform, event.user_id, event.chat_id, state)
             await self._send_lead_picker(event, gateway, state, page=0)
             return
-        if data.action == "lead":
+        if data.action == "lead" or (data.scope == "approach" and data.action == "pack"):
             if state.point is None:
                 await gateway.send_text(event.chat_id, f"Точка выбора потеряна. Начните заново: /{state.product}")
                 return
@@ -407,6 +407,9 @@ class MessengerRouter:
             if (run is None or self.sessions.get(event.platform, event.user_id, event.chat_id) is not state
                     or state.params.get("_forecast_lead", lead) != lead
                     or (data.scope == "approach" and token != _approach_token(state))):
+                return
+            if data.action == "pack":
+                await self.approaches.start(self, event, gateway, state.point, lead, run, pack=True)
                 return
             await self._run_point_product(event, gateway, state.product, state.point, lead, run)
             return
@@ -501,6 +504,10 @@ class MessengerRouter:
         state.step = "choose_lead"
         self.sessions.set(event.platform, event.user_id, event.chat_id, state)
         if state.product == "approach":
+            if event.platform in ("telegram", "max"):
+                quick = UiButton(f"🖼 Комплект +{self.default_lead} ч", "callback",
+                                 _point_payload(state, "pack", self.default_lead))
+                rows[:0] = [*approach.launch_rows(event, state.point, self.default_lead), [quick]]
             rows.append([approach.SETTINGS])
         rows.append([UiButton("📍 Другая точка", "callback", encode_callback("product", "open", state.product)), home_button()])
         timing = forecast_time_lines(run, self.default_lead) if run is not None else UNVERIFIED_TIME_TEXT

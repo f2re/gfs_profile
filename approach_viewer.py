@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from base64 import b64encode
 from datetime import timezone
+from pathlib import Path
 import json
 from html import escape
 
@@ -90,6 +91,24 @@ def _time_rows(rows):
                  track=_track(r["track"])) for r in rows]
 
 
+SECTION_JS = Path(__file__).with_name("static")/"approach_section.js"
+
+
+def mobile_data(cube, rows, lat, lon, label):
+    """Compact timed sections and instantaneous map layers. No desktop PNG or CSV work."""
+    from gfs_core import snap_to_gfs_grid
+    radius = int(cube.radii[-1])
+    image, layers = _background(lat, lon, radius)
+    wx = cube.weather
+    return dict(point=dict(lat=lat, lon=lon, label=label), grid=snap_to_gfs_grid(lat, lon),
+                radius=radius, n=cube.ranks.shape[1], edges=cube.edges.tolist(),
+                heights=cube.heights.tolist(), palette=PALETTE, background=image, layers=layers,
+                rows=_time_rows(rows), ranks=_pack(cube.ranks), partial=_pack(cube.incomplete),
+                column=_pack(cube.column_warn), ceiling=_pack(wx["ceiling_m"][..., 0], "<f4"),
+                icing=_pack(np.where(np.isfinite(wx["icing"]), wx["icing"], 255)),
+                cloud=_pack(np.where(np.isfinite(wx["cloud_pct"]), np.rint(wx["cloud_pct"]), 255)))
+
+
 def viewer_html(cube, lat, lon, name, subtitle, *, settings="", time_png=b"", timing="", rows=None) -> bytes:
     """No external URLs, remote scripts, model requests or browser storage."""
     radius = int(cube.radii[-1])
@@ -122,7 +141,7 @@ def viewer_html(cube, lat, lon, name, subtitle, *, settings="", time_png=b"", ti
         panel = f'<p class="note">{escape(timing)}</p>'
     return (_PAGE.replace("@background@", image).replace("@timing@", panel)
             .replace("@timed_css@", _TIME_CSS if rows else "")
-            .replace("@timed_js@", _TIME_JS if rows else "")
+            .replace("@timed_js@", _TIME_JS.replace("@section_js@", SECTION_JS.read_text()) if rows else "")
             .replace("@cube@", payload).encode("utf-8"))
 
 
@@ -690,16 +709,7 @@ function select(r){
  metric(info,'Участки со средним сигналом',t.severity.slice(1).filter(Boolean).length+' из '+last);
  slider.max=last;slider.value=r.km===null?0:Math.max(0,t.km.indexOf(r.km));inspect()
 }
-function traceLine(c,xy,scale){
- c.lineJoin='round';c.lineCap='round';
- for(const [size,color] of [[13,'white'],[8,ink],[4,'#FBC13D']]){
-  c.lineWidth=size*scale;c.strokeStyle=color;c.beginPath();
-  xy.forEach(([x,y],j)=>{if(!j||size===4&&!t.severity[j])c.moveTo(x,y);else c.lineTo(x,y)});
-  c.stroke()
- }
- const [x,y]=xy[q];c.beginPath();c.arc(x,y,10*scale,0,tau);c.fillStyle=ink;c.fill();
- c.strokeStyle='white';c.lineWidth=3*scale;c.stroke()
-}
+@section_js@
 function miniMap(){
  const c=el('time-map').getContext('2d'),r=425/1.26,angle=deg=>deg*tau/360-Math.PI/2;
  const xy=(deg,km)=>[Math.cos(angle(deg))*r*km/radius,Math.sin(angle(deg))*r*km/radius];
@@ -717,61 +727,12 @@ function miniMap(){
   c.beginPath();c.arc(x,y,31,0,tau);c.fillStyle=selected?ink:'#ffffffec';c.fill();
   c.fillStyle=selected?'white':ink;c.font='bold 31px system-ui';c.fillText(num(i),x,y)
  }
- if(t)traceLine(c,t.km.map((km,j)=>xy(t.azimuth[j],km)),1.55);
+ if(t)traceLine(c,t.km.map((km,j)=>xy(t.azimuth[j],km)),1.55,t,q,ink);
  else if(active.km!==null){
   c.beginPath();c.arc(0,0,Math.max(6,r*active.km/radius),0,tau);
   c.strokeStyle=statuses[active.status][1];c.lineWidth=6;c.stroke()
  }
  c.restore()
-}
-function crossTime(){
- const c=chart.getContext('2d'),last=t.km.length-1,x=j=>116+1020*t.elapsed[j]/t.elapsed[last];
- const y=h=>397-334*h/5000,edge=j=>j<=0?x(0):j>last?x(last):(x(j-1)+x(j))/2;
- c.clearRect(0,0,1200,510);c.font=chart.clientWidth<450?'37px system-ui':'30px system-ui';c.textBaseline='middle';
- for(let j=0;j<=last;j++){
-  const a=edge(j),w=edge(j+1)-a;
-  for(let k=0;k<20;k++){
-   const z=(k+1)*250,top=y(z+125),h=y(z-125)-top,i=j*20+k,f=flags[i];
-   const v=cloud[i]/100;
-   c.fillStyle=cloud[i]===255?'#E7E9ED':'rgb('+(244-190*v)+','+(249-156*v)+','+(252-126*v)+')';
-   c.fillRect(a,top,w+.5,h+.5);
-   for(const sign of [-1,1]){
-    if((sign<0?f&3:f>>2)!==1)continue;
-    c.save();c.beginPath();c.rect(a,top,w,h);c.clip();
-    c.strokeStyle=sign<0?'#6B389E':'#AD7100';c.lineWidth=3;c.beginPath();
-    for(let l=-h;l<w+h;l+=11){c.moveTo(a+l,top);c.lineTo(a+l+sign*h,top+h)}
-    c.stroke();c.restore()
-   }
-   if(cloud[i]===255||f&10){c.fillStyle='#506779';c.fillRect(a+w/2-2,top+h/2-2,4,4)}
-  }
-  const b=base.getFloat32(4*j,true);
-  if(b>=0&&b<=5000){
-   c.fillStyle='white';c.fillRect(a,y(b)-5,w,10);
-   c.fillStyle='#B34816';c.fillRect(a,y(b)-3,w,6)
-  }else if(Number.isNaN(b)){c.fillStyle=ink;c.textAlign='center';c.fillText('×',a+w/2,385)}
- }
- c.fillStyle=ink;c.textAlign='right';
- for(let h=0;h<=5000;h+=1000){
-  c.fillText(h,98,y(h));c.fillStyle='#18354a35';c.fillRect(x(0),y(h),1020,2);c.fillStyle=ink
- }
- c.textAlign='center';let prev=-Infinity;
- const count=chart.clientWidth<450?3:5;
- for(let j=0;j<count;j++){
-  const i=Math.round(last*j/(count-1)),p=x(i);
-  if(j!==count-1&&(p-prev<128||x(last)-p<128))continue;
-  prev=p;c.fillStyle=ink;c.fillText(clock(t,i),p,24);c.fillText(t.km[i],p,480)
- }
- c.textAlign='right';c.fillText('км',62,480);c.fillText('№',93,428);
- let start=0,group=0;
- for(let j=1;j<=last;j++){
-  if(j<last&&t.sector[j]===t.sector[start])continue;
-  const a=edge(start),width=edge(j===last?last+1:j)-a;
-  c.fillStyle=group++%2?'#54788C':'#244C66';c.fillRect(a,408,width,40);
-  c.textAlign='center';c.fillStyle='white';if(width>39)c.fillText(num(t.sector[start]-1),a+width/2,428);
-  start=j
- }
- c.fillStyle='#12374d90';c.fillRect(x(q)-2,54,4,346);
- traceLine(c,t.height.map((h,j)=>[x(j),y(h)]),1.1)
 }
 function inspect(){
  q=+slider.value;
@@ -782,7 +743,7 @@ function inspect(){
  el('time-cursor').textContent=clock(t,q,true)+' UTC · '+position+' · '+t.height[q]+' м';
  el('time-values').textContent='Облачность '+(cloud[i]===255?'—':cloud[i]+'%')+
    ' · обледенение '+signal(f&3)+' · болтанка '+signal(f>>2)+' · ВНГО '+(b===Infinity?'нет потолка':measure(b,0,' м'));
- miniMap();crossTime()
+ miniMap();crossTime(chart,t,cloud,flags,base,q,clock,num,ink)
 }
 slider.oninput=inspect;
 chart.onclick=e=>{

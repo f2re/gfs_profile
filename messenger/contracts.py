@@ -36,11 +36,11 @@ class UiButton:
     url: str | None = None
 
     def __post_init__(self) -> None:
-        if self.action not in {"callback", "request_location", "text", "link"}:
+        if self.action not in {"callback", "request_location", "text", "link", "mini_app"}:
             raise ValueError(f"Unsupported button action: {self.action}")
         if self.action == "callback" and not self.payload:
             raise ValueError("callback button requires payload")
-        if self.action == "link" and not self.url:
+        if self.action in {"link", "mini_app"} and not self.url:
             raise ValueError("link button requires url")
 
 

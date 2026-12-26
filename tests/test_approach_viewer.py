@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from approach_viewer import viewer_html
+from approach_viewer import mobile_data, viewer_html
 
 
 class ApproachViewerTests(unittest.TestCase):
@@ -79,6 +79,14 @@ class ApproachViewerTests(unittest.TestCase):
         np.testing.assert_array_equal(decode("ceiling_m", dims=shape[:-1]), ceiling[..., 0])
         np.testing.assert_array_equal(decode("icing", "u1")[0, 1, 2, :5], [255, 0, 0, 0, 1])
         self.assertTrue((decode("cb", "u1", shape[:-1]) == 255).all())
+
+        mobile = mobile_data(self.cube, [], 55, 37, "Тест")
+        self.assertEqual(mobile["n"], 3)
+        self.assertEqual(mobile["grid"], (55, 37))
+        fields = mobile
+        np.testing.assert_array_equal(decode("ceiling", dims=shape[:-1]), ceiling[..., 0])
+        np.testing.assert_array_equal(decode("icing", "u1")[0, 1, 2, :5], [255, 0, 0, 0, 1])
+        np.testing.assert_array_equal(decode("cloud", "u1")[0, 1, 2, :5], [255, 255, 255, 255, 72])
 
         self.cube.weather["cloud_pct"] = cloud[..., 0]
         with self.assertRaisesRegex(ValueError, "cloud_pct"):

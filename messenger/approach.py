@@ -11,6 +11,7 @@ from threading import Event
 from gfs_core import GfsProfileError
 
 from .callback_codec import encode_callback
+from .mini_launch import launch_rows
 from .contracts import MessengerGateway, NormalizedEvent, UiButton, UiKeyboard
 
 LOG = logging.getLogger(__name__)
@@ -61,7 +62,7 @@ async def show_settings(event: NormalizedEvent, gateway: MessengerGateway, argum
     else:
         rows = [presets, heights[:3], heights[3:], [button("⏱ Скорость", "motion"),
                 button("🧭 Сектор", "sector")], [back, HOME]]
-    keyboard = UiKeyboard.from_rows(rows)
+    keyboard = UiKeyboard.from_rows([*launch_rows(event), *rows])
     if event.event_type == "CALLBACK" and event.message_id and (argument or panel):
         try:
             await gateway.edit_text(event.chat_id, event.message_id, text, keyboard=keyboard)
@@ -109,7 +110,7 @@ class ApproachJobs:
                 # An unchanged status can be rejected by the platform.
                 await gateway.send_text(event.chat_id, job.text)
 
-    async def start(self, router, event, gateway, point, lead, run):
+    async def start(self, router, event, gateway, point, lead, run, *, pack=False):
         key = self.key(event)
         router.sessions.clear(*key)
         if key in self.jobs:
@@ -120,12 +121,12 @@ class ApproachJobs:
         try:
             status = await gateway.send_text(event.chat_id, job.text, keyboard=CANCEL_KEYS)
             job.status_id = status.message_id
-            job.task = asyncio.create_task(self._work(router, event, gateway, point, lead, run, header, job))
+            job.task = asyncio.create_task(self._work(router, event, gateway, point, lead, run, header, job, pack))
         except BaseException:
             self.jobs.pop(key, None)
             raise
 
-    async def _work(self, router, event, gateway, point, lead, run, header, job):
+    async def _work(self, router, event, gateway, point, lead, run, header, job, pack):
         loop = asyncio.get_running_loop()
 
         def update(message):
@@ -149,6 +150,7 @@ class ApproachJobs:
                     task = asyncio.create_task(asyncio.to_thread(
                         build_approach, point.lat, point.lon, lead, point.label, event.platform,
                         event.user_id, progress=progress, run=run, cancel_event=job.cancel,
+                        **({"force_timed": True} if pack else {}),
                     ))
                     previous = job.text
                     while not task.done():
@@ -171,6 +173,7 @@ class ApproachJobs:
                         ("matrix.png", result.matrix_png, "Высоты входа • рамка связывает ячейку с разрезом сектора"),
                         ("overview.png", result.overview_png, "12 направлений • фон на старте, линии с учётом времени"),
                         ("comparison.png", result.comparison_png, "Разрезы по времени • облачность, обледенение, болтанка, ВНГО"),
+                        *([("time_section.png", result.time_png, "Подробно • выбранный сектор и высота")] if pack else []),
                         ("matrix.csv", result.matrix_csv, "240 оценок • причины, удаление и время UTC"),
                     )
                 else:
@@ -194,7 +197,7 @@ class ApproachJobs:
                         await gateway.send_image(event.chat_id, path, caption=caption)
                     else:
                         await gateway.send_file(event.chat_id, path, filename=name, caption=caption)
-            await edit(result.summary, RESULT_KEYS)
+            await edit(result.summary, UiKeyboard.from_rows([*launch_rows(event, point, lead), *RESULT_KEYS.rows]))
         except Exception as exc:
             if not job.cancel.is_set():
                 LOG.exception("Approach product failed")

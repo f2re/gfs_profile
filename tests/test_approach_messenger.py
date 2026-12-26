@@ -96,6 +96,24 @@ class ApproachMessengerTests(unittest.IsolatedAsyncioTestCase):
                                  ["approach.csv", "approach.zip"])
                 self.assertFalse(gateway.send_file.call_args.args[1].exists())
 
+    async def test_quick_image_pack_and_stale_point(self):
+        self.build.return_value = ApproachResult("240", b"static", b"cuts", b"axis", b"zip", b"timed",
+                                                 b"matrix", b"compare", b"overview", b"csv")
+        for platform in ("telegram", "max"):
+            gateway = self.gateway(platform)
+            await self.send(gateway, "/approach Москва")
+            stale = self.payload(gateway, "pack", 24)
+            await self.send(gateway, "/approach 55.75 37.62")
+            current = self.payload(gateway, "pack", 24)
+            await self.send(gateway, payload=stale)
+            self.assertEqual(gateway.send_image.await_count, 0)
+            await self.send(gateway, payload=current)
+            await self.router.approaches.wait_idle()
+            self.assertTrue(self.build.call_args.kwargs["force_timed"])
+            self.assertEqual([c.args[1].name for c in gateway.send_image.await_args_list],
+                             ["matrix.png", "overview.png", "comparison.png", "time_section.png"])
+            self.assertEqual(gateway.send_file.await_count, 2)
+
     async def test_comparison_sends_three_images_matrix_and_bundle(self):
         self.build.return_value = ApproachResult("240", b"static", b"cuts", b"axis", b"zip", b"timed",
                                                  b"matrix", b"compare", b"overview", b"csv")

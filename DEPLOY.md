@@ -267,7 +267,38 @@ Status проверяет не только локальный runtime:
 127.0.0.1:8081
 ```
 
-Nginx/HAProxy публикует только `/webhooks/max` и `/webhooks/vk` через HTTPS с доверенным сертификатом. Пример есть в `docs/MESSENGER_REGISTRATION.md`.
+По умолчанию Nginx/HAProxy публикует `/webhooks/max` и `/webhooks/vk` через HTTPS с доверенным сертификатом. Пример есть в `docs/MESSENGER_REGISTRATION.md`.
+
+## Mini App
+
+Опциональный интерфейс направлений работает в общем `messenger_runtime` с одним worker. Без публичного URL кнопки приложения скрыты. Кнопка комплекта PNG доступна независимо. Отдельный сервис и сборщик JavaScript не требуются. Вместе с кодом должны обновляться каталог `messenger/miniapp` и файл `static/approach_section.js`.
+
+Пример для существующего HTTPS-хоста с доверенным сертификатом на порту 443. Замените домен и публичное имя бота своими значениями.
+
+```dotenv
+MESSENGER_RUNTIME_ENABLED=1
+APPROACH_MINI_URL=https://weather.example.org/mini/approach
+MAX_MINI_BOT_USERNAME=ExampleWeatherBot
+```
+
+Добавьте блок к существующему TLS-серверу Nginx. Сохраните действующие правила webhook. Заголовок Authorization и токены ботов в браузер передавать не требуется.
+
+```nginx
+location ^~ /mini/approach/ {
+    client_max_body_size 24k;
+    access_log off;
+    proxy_pass http://127.0.0.1:8081;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_cache off;
+}
+```
+
+- Telegram использует [inline web_app](https://core.telegram.org/bots/api#inlinekeyboardbutton) с URL `https://weather.example.org/mini/approach/telegram` в личном чате. Для этой кнопки не требуется менять глобальное меню команд.
+- Для MAX укажите в [настройках мини-приложения бота](https://dev.max.ru/docs/webapps/introduction/) URL `https://weather.example.org/mini/approach/max`. Задайте `MAX_MINI_BOT_USERNAME` после привязки. Кнопка `open_app` использует это имя. Для Telegram без MAX оставьте имя пустым.
+- Сохраните передачу query и фрагмента при запуске. Не записывайте параметры точки и тела запросов в журналы. Не добавляйте запрет встраивания для WebView. Используйте прежние настройки токенов платформ. Клиент загружает только официальный скрипт соответствующей платформы.
+- Для каждого POST сервер проверяет [подпись Telegram](https://core.telegram.org/bots/webapps#validating-data-received-via-the-mini-app) или [подпись MAX](https://dev.max.ru/docs/webapps/validation/), уникальность полей и возраст initData до одного часа. При истечении откройте приложение заново. Платформа и подписанный user.id задают владельца. Точка запуска служит только для заполнения формы. У одного пользователя на платформе может быть один активный расчёт приложения. Результаты хранятся в памяти до 15 минут, при заполнении 16 мест удаляется старейший завершённый расчёт. Общий лимит GFS применяется к ботам и приложению.
+- После штатного обновления проверьте `/ready` на сервере. Для подключённых платформ GET страницы возвращает 200. POST на её путь с суффиксом `/init` с телом `{}` и Content-Type application/json должен вернуть 401. В личном чате проверьте `/approach Москва`, обе кнопки, смену сектора и пересчёт после изменения радиуса. При отключении удалите две переменные Mini App, перезапустите runtime и закройте правило прокси.
 
 ## Автообновление
 

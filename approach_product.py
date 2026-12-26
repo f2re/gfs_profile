@@ -292,25 +292,21 @@ def _bundle(cube, viewer, run_dt, lead, prefs, source, cancel_event=None, *, tra
     return out.getvalue()
 
 
-def build_approach(lat, lon, lead, name, platform, user_id, progress=None, run=None, cancel_event=None):
+def calculate_approach(lat, lon, lead, name, prefs, progress=None, run=None, cancel_event=None):
+    """One forecast and one set of operator settings per calculation, regardless of output."""
     from approach_data import HEIGHTS, fetch_approach
-    from approach_render import render_approach
     from approach_sectors import sector_geometry, evaluate_sectors
-    from approach_viewer import viewer_html
 
     validate_lead(lead)
-    prefs = operator_settings(platform, user_id)
     geometry = list(sector_geometry(lat, lon, prefs.radius))
     points = [(p["lat"], p["lon"]) for p in geometry]
     run_dt, profiles = fetch_approach(points, lead, progress=progress, run=run, cancel_event=cancel_event)
     if progress:
         progress({"stage": "map_done", "message": "Считаю площади и проверяю связность по высотам…"})
     cube = evaluate_sectors(geometry, profiles, HEIGHTS, prefs, cancel_event)
-    track, timing, time_png, rows = None, "", b"", None
-    matrix_png = comparison_png = overview_png = matrix_data = b""
-    attachments = {}
+    track, timing, rows = None, "", None
     if prefs.timed:
-        from approach_matrix import matrix_csv, matrix_summary, unavailable
+        from approach_matrix import matrix_summary, unavailable
         from approach_time import timed_product
         rows, reason = timed_product(geometry, profiles, run_dt, lead, prefs, progress, cancel_event, matrix=True)
         if rows is None:
@@ -320,10 +316,27 @@ def build_approach(lat, lon, lead, name, platform, user_id, progress=None, run=N
     valid = run_dt + timedelta(hours=lead)
     name = " ".join(str(name or "").split())[:48] or f"{lat:.3f}, {lon:.3f}"
     subtitle = f"GFS 0.25° • {run_dt:%d.%m %H} UTC +{lead} ч → {valid:%d.%m.%Y %H} UTC"
+    return cube, rows, track, timing, run_dt, valid, name, subtitle
+
+
+def build_approach(lat, lon, lead, name, platform, user_id, progress=None, run=None, cancel_event=None,
+                   *, force_timed=False):
+    from dataclasses import replace
+    from approach_render import render_approach
+    from approach_viewer import viewer_html
+
+    prefs = operator_settings(platform, user_id)
+    if force_timed:
+        prefs = replace(prefs, timed=True)
+    cube, rows, track, timing, run_dt, valid, name, subtitle = calculate_approach(
+        lat, lon, lead, name, prefs, progress, run, cancel_event)
+    matrix_png = comparison_png = overview_png = matrix_data = time_png = b""
+    attachments = {}
     if progress:
         progress({"stage": "map_plot", "message": "Строю карту и 12 разрезов…"})
     chart, sections = render_approach(cube, lat, lon, name, subtitle)
     if rows:
+        from approach_matrix import matrix_csv
         from approach_matrix_render import render_matrix
         from approach_overview import render_overview
         if progress:
