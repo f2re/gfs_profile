@@ -4,7 +4,7 @@ body,h1,h2{margin:0}
 main{max-width:560px;margin:auto;background:white;min-height:100vh;padding:max(13px,env(safe-area-inset-top)) 16px max(12px,env(safe-area-inset-bottom))}
 header,h2,nav,.layers,.legend,#search,button,#summary{display:flex;align-items:center;gap:9px}
 header>div{min-width:0;flex:1}
-h1{font-size:22px;letter-spacing:-.6px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+h1{font-size:22px;letter-spacing:-.6px;overflow-wrap:anywhere}
 h2{font-size:17px;justify-content:space-between;margin:12px 0}
 small{font-size:10px;font-weight:750;letter-spacing:.7px;color:var(--teal)}
 button,input,select{font:inherit;min-width:0;color:inherit;background:white;border:1px solid #c8d8de;border-radius:11px;padding:0 10px;min-height:44px}
@@ -50,6 +50,14 @@ i{display:inline-block;width:11px;height:11px;border-radius:3px}
 #pos{font-size:15px;margin-bottom:0}
 details{border-top:1px solid var(--line);margin:14px 0 8px}
 summary{padding:13px 0;font-weight:650;font-size:14px}
+#directions{margin:0;border:0;border-bottom:1px solid var(--line)}
+#directions summary{color:var(--teal)}
+#ranking>div,#ranking button{display:grid;grid-template-columns:2fr repeat(3,1fr);align-items:center;gap:3px;text-align:center;width:100%;font-variant-numeric:tabular-nums;padding:5px;margin:4px 0;border-left:4px solid transparent}
+#ranking>div{font-size:12px;color:var(--muted)}
+#ranking button{min-height:48px}
+#ranking span:first-child{text-align:left;font-size:12px}
+#ranking small{display:block;font-size:12px;letter-spacing:0;font-weight:400;color:inherit}
+#ranking [aria-pressed=true]{background:#153b51;color:white}
 footer{text-align:center;font-size:12px}
 dialog{width:min(100%,520px);max-width:100%;max-height:94dvh;border:0;border-radius:22px 22px 0 0;color:inherit;padding:0;margin:auto auto 0}
 dialog::backdrop{background:#07253685}
@@ -66,7 +74,8 @@ progress{width:100%}
 #recent{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-top:4px}
 #recent button{display:block;text-align:left;padding:6px 8px;min-height:52px;background:#f5f8fa;border-color:var(--line)}
 #recent span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#recent span+span{font-size:11px;font-weight:450;color:var(--muted)}
+#recent span+span{font-size:11px;font-weight:450;color:var(--muted);white-space:normal;overflow-wrap:anywhere}
+#coords{overflow-wrap:anywhere}
 #recent [aria-pressed=true]{background:#e6f5f2;border-color:var(--teal);color:var(--teal)}
 #back{width:44px}
 #hazards{display:grid;grid-template-columns:1fr 1fr;gap:1px}
@@ -77,4 +86,5 @@ input[type=checkbox]{width:18px;height:18px;min-height:0;flex-shrink:0}
 .primary{width:100%;background:var(--teal);color:white;min-height:49px;font-size:16px;border:0}
 #error{font-size:14px;color:#9b3245}
 #error:not(:empty){padding-bottom:8px}
-@media(max-width:365px){main{padding-left:10px;padding-right:10px}header>svg{display:none}#matrix{gap:1px}#limits>div{grid-template-columns:1.5fr 1fr 1fr}.layers select{padding:0 4px}.legend{gap:5px 8px}}
+@media(max-width:420px){header>svg{display:none}h1{font-size:19px}}
+@media(max-width:365px){main{padding-left:10px;padding-right:10px}#matrix{gap:1px}#limits>div{grid-template-columns:1.5fr 1fr 1fr}.layers select{padding:0 4px}.legend{gap:5px 8px}}

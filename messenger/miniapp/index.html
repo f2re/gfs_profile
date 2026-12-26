@@ -16,6 +16,7 @@
 <div id="save-warning" role="status"></div>
 <div id="view" hidden>
 <nav><button data-tab="map">Карта</button><button data-tab="cut">Разрез</button><button data-tab="grid">Таблица</button></nav>
+<details id="directions"><summary>Сравнить 12 направлений</summary><div id="ranking"></div></details>
 <div class="pair choices">
 <label>Сектор · азимут<select id="sector"></select></label>
 <label>Высота входа<select id="alt"></select></label>
@@ -24,6 +25,7 @@
 <div id="plan"><canvas id="wheel" width="960" height="960" aria-label="Нажмите на сектор для выбора"></canvas></div>
 <div class="layers"><select id="layer" aria-label="Слой карты"><option value="ranks">Сигналы</option><option value="icing">Обледенение</option><option value="cloud">Облачность</option><option value="ceiling">ВНГО</option></select><span id="slice"></span></div>
 <div class="legend" id="mapkey"></div>
+<p id="ceiling-note" hidden></p>
 </section>
 <section id="grid" hidden>
 <div id="matrix"></div><div class="legend" id="gridkey"></div>
@@ -42,7 +44,7 @@
 </section>
 <p id="foot"></p>
 <details><summary>Как читать результат</summary>
-<p>Цвет фона относится к высоте входа на исходный срок. Сектор выбирается по оси на внешнем кольце. Линия меняет высоту и время. Жёлтые участки отмечают попадание в заданный диапазон. Штрих на карте отмечает явление в столбе, точка — частичные данные. На разрезе нижняя полоса показывает смену сектора, точка в слое означает пропуск данных.</p>
+<p>Цвет фона относится к высоте входа на исходный срок. Сектор выбирается по оси на внешнем кольце. Линия меняет высоту и время. Жёлтые участки отмечают попадание в заданный диапазон. Штрих на карте отмечает конвекцию в столбе (Cb, ливень или гроза), точка — частичные данные. На разрезе нижняя полоса показывает смену сектора, точка в слое означает пропуск данных.</p>
 <p>«Путь не найден» — на указанном участке ни один из проверенных вариантов не прошёл по заданным критериям. «Нет оценки» — недостаточно данных или расчёт не дал однозначного результата. Время рассчитывается по заданной путевой скорости. Ограничения разворота и препятствия не моделируются.</p>
 </details>
 </div>
@@ -69,7 +71,7 @@
 <label>Высота входа, м<select id="start"></select></label>
 </div>
 <details id="thresholds"><summary>Пороги и явления</summary>
-<p>Границы диапазона включены. ВНГО, туман, дымка и метель влияют только на приземный срез.</p>
+<p>Границы диапазона включены. ВНГО, туман, дымка, метель и ОЯП (порывы, интенсивные осадки, замерзающий дождь) учитываются только у земли.</p>
 <div id="limits"></div><div id="hazards"></div>
 </details>
 <p>Параметры сохранятся и для бота. Расчёт охватывает все 12 секторов и 20 высот.</p>

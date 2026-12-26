@@ -57,3 +57,35 @@ function crossTime(chart,t,cloud,flags,base,q,clock,num,ink){
  c.fillStyle='#12374d90';c.fillRect(x(q)-2,54,4,346);
  traceLine(c,t.height.map((h,j)=>[x(j),y(h)]),1.1,t,q,ink)
 }
+
+// The same sector comparison controls the signed Mini App and standalone HTML.
+function directionTable(data,statuses,onPick){
+ const panel=document.getElementById('directions'),box=document.getElementById('ranking');
+ const buttons=new Map();
+ box.replaceChildren();
+ panel.open=false;
+ panel.hidden=!data.directions?.length;
+ function make(tag,text){
+  const node=document.createElement(tag);
+  node.textContent=text;return node
+ }
+ const hint=make('p','Для каждого сектора проверено 20 высот. Выше в списке те, где больше путей без сигналов. При равенстве учитываем все пути до центра. Нажмите на строку для разбора.');
+ hint.className='hint';
+ const header=document.createElement('div');
+ for(const text of ['Сектор · вход','Без сигналов','До центра','Нет оценки'])header.append(make('span',text));
+ box.append(hint,header);
+ for(const item of data.directions||[]){
+  const r=data.rows.find(row=>row.sector===item.sector&&row.height===item.height);
+  const b=document.createElement('button'),[status,color]=statuses[r.status];
+  const title=num(r.sector-1)+' · '+r.direction+' '+az(r.sector-1);
+  const side=make('span',title);
+  side.append(make('small','Вход '+r.height+' м'));
+  b.type='button';b.style.borderLeftColor=color;
+  b.setAttribute('aria-label',title+', вход '+r.height+' м. '+status+'. Без срабатываний '+item.clear+
+    ', до центра '+item.total+', без оценки '+item.unknown+' из 20');
+  b.append(side,make('span',item.clear),make('span',item.total),make('span',item.unknown));
+  b.onclick=()=>{panel.open=false;onPick(r)};
+  buttons.set(r,b);box.append(b);
+ }
+ return selected=>buttons.forEach((b,r)=>b.setAttribute('aria-pressed',String(r===selected)));
+}

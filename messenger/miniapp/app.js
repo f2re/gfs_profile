@@ -2,6 +2,7 @@
 const el=id=>document.getElementById(id), text=(id,value)=>el(id).textContent=value;
 const bytes=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
 const num=i=>String(i+1).padStart(2,'0'), az=i=>String(i*30).padStart(3,'0')+'°';
+const degree=x=>Number(x.toFixed(4))===x?x.toFixed(4):String(x);
 const clock=(track,j)=>new Date(track.start+track.elapsed[j]*1000).toISOString().slice(11,16);
 const stamp=iso=>iso.slice(8,10)+'.'+iso.slice(5,7)+' '+iso.slice(11,16);
 const ink='#12374d', tau=Math.PI*2;
@@ -14,11 +15,10 @@ const statusKey={
 const layers={
  ranks:[['Н/П','#E9EFF3'],['Без сигн.','#D5787B'],['Пропуск','#8A9CAF'],['Средний','#F0C259'],['Сильный','#087F70']],
  icing:[['Нет','#dce8ef'],['Есть','#7045ab'],['Нет данных','#8a9caf']],
- cloud:[['0–24%','#eaf2f6'],['25–49%','#abc9df'],['50–74%','#6696bb'],['75–100%','#285372'],['Пропуск','#8a9caf']],
- ceiling:[['< 200 м','#843f66'],['200–400 м','#eec05a'],['> 400 м','#7ebccc'],['Нет','#dee8ed'],['Пропуск','#8a9caf']]
+ cloud:[['0–24%','#eaf2f6'],['25–49%','#abc9df'],['50–74%','#6696bb'],['75–100%','#285372'],['Пропуск','#8a9caf']]
 };
 const movement=['radius','speed','climb','descent','finish','start'];
-let config,point,job,data,active,t,q,fields,background,tab='map',finding=0;
+let config,point,job,data,active,t,q,fields,background,markDirection,tab='map',finding=0;
 const sleep=ms=>new Promise(done=>setTimeout(done,ms));
 
 async function api(action,body={}){
@@ -80,7 +80,7 @@ function showRecent(items=[],expanded=false){
  more.onclick=()=>showRecent(items,!expanded);
  for(const p of items.slice(0,expanded?10:4)){
   const b=document.createElement('button'),title=document.createElement('span'),coord=document.createElement('span');
-  b.type='button';title.textContent=p.label;coord.textContent=p.lat.toFixed(4)+'°, '+p.lon.toFixed(4)+'°';
+  b.type='button';title.textContent=p.label;coord.textContent=degree(p.lat)+'°, '+degree(p.lon)+'°';
   b.append(title,coord);b.dataset.id=p.id;b.setAttribute('aria-pressed',String(p.id===point?.id));
   b.onclick=()=>{choosePoint(p);if(expanded)showRecent(items,false)};
   box.append(b);
@@ -90,7 +90,7 @@ function choosePoint(p){
  finding++;
  for(const b of el('recent').children)b.setAttribute('aria-pressed',String(p.id===b.dataset.id));
  point=p;el('query').value=p.label||[p.lat,p.lon].join(' ');
- text('coords',p.lat.toFixed(4)+'°  ·  '+p.lon.toFixed(4)+'°');
+ text('coords',degree(p.lat)+'°  ·  '+degree(p.lon)+'°');
  text('places','');text('error','');
 }
 function edit(){
@@ -119,7 +119,7 @@ async function find(){
   if(places.length===1){choosePoint(places[0]);return true}
   for(const p of places){
    const b=document.createElement('button');
-   b.type='button';b.textContent=p.label+' · '+p.lat.toFixed(2)+'°, '+p.lon.toFixed(2)+'°';
+   b.type='button';b.textContent=p.label+' · '+degree(p.lat)+'°, '+degree(p.lon)+'°';
    b.onclick=()=>choosePoint(p);el('places').append(b);
   }
   text('error','Уточните населённый пункт.');
@@ -173,7 +173,10 @@ function legend(id,entries){
 function display(result){
  data=result;fields={};
  for(const k of ['ranks','partial','column','cloud','icing'])fields[k]=bytes(data[k]);
- fields.ceiling=new DataView(bytes(data.ceiling).buffer);
+ const scale=data.ceilingScale;
+ fields.ceiling=bytes(scale.bins);
+ layers.ceiling=scale.labels.map((label,i)=>[label,scale.colors[i]]);
+ text('ceiling-note',scale.note);
  background=new Image();
  background.onload=()=>{if(tab==='map')drawPlan()};
  background.src='data:image/png;base64,'+data.background;
@@ -184,6 +187,7 @@ function display(result){
  text('foot',p.radius+' км · '+p.speed+' км/ч · ↑ '+p.climb+' / ↓ '+p.descent+' м/с · центр '+(p.finish?p.finish+' м':'авто')+
   ' · Узел GFS '+data.grid.join('°, ')+'°');
  el('view').hidden=false;
+ markDirection=directionTable(data,statusKey,r=>{select(r);show('map');window.scrollTo(0,0)});
  makeMatrix();select(data.rows.find(r=>r.focus)||data.rows[0]);show(tab);
 }
 function show(name){
@@ -198,7 +202,7 @@ function show(name){
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>show(b.dataset.tab));
 function row(s,h){return data.rows[(s-1)*20+h/250-1]}
 function select(r){
- active=r;t=r.track;
+ active=r;t=r.track;markDirection(r);
  el('sector').value=r.sector;el('alt').value=r.height;
  const [name,color]=statusKey[r.status];
  el('summary').style.borderColor=color;
@@ -210,13 +214,12 @@ function select(r){
   text('stats',clock(t,0)+' → '+clock(t,j)+' UTC  ·  '+Math.round(t.elapsed[j]/60)+' мин  ·  '+t.height[j]+' м в центре');
   el('step').max=j;q=Math.max(0,t.km.indexOf(r.km));el('step').value=q;
  }else text('stats','');
- text('slice',el('layer').value==='ceiling'?'Над землёй':r.height+' м · на входе');
  for(const b of el('matrix').querySelectorAll('button'))b.setAttribute('aria-pressed',b.dataset.key===r.sector+'-'+r.height);
  if(tab==='map')drawPlan();
  if(tab==='cut'&&t)inspect();
 }
 el('alt').onchange=el('sector').onchange=()=>select(row(+el('sector').value,+el('alt').value));
-el('layer').onchange=()=>{text('slice',el('layer').value==='ceiling'?'Над землёй':active.height+' м · на входе');drawPlan()};
+el('layer').onchange=drawPlan;
 function makeMatrix(){
  const box=el('matrix');box.replaceChildren();
  function label(value){const b=document.createElement('b');b.textContent=value;box.append(b)}
@@ -235,10 +238,7 @@ function makeMatrix(){
 }
 function bin(k,p,h){
  const idx=p*data.heights.length+h;
- if(k==='ceiling'){
-  const v=fields.ceiling.getFloat32(p*4,true);
-  return Number.isNaN(v)?4:v===Infinity?3:v<200?0:v<=400?1:2;
- }
+ if(k==='ceiling')return fields.ceiling[p];
  const v=fields[k][idx];
  if(k==='cloud')return v===255?4:Math.min(3,Math.floor(v/25));
  return v===255?2:v;
@@ -247,6 +247,8 @@ function drawPlan(){
  const c=el('wheel').getContext('2d'),R=480/1.26;
  const angle=a=>(a-90)*tau/360,xy=(a,r)=>[Math.cos(angle(a))*r,Math.sin(angle(a))*r];
  const layer=el('layer').value,colors=layers[layer],h=data.heights.indexOf(active.height);
+ text('slice',layer==='ceiling'?'Над землёй':active.height+' м · на входе');
+ el('ceiling-note').hidden=layer!=='ceiling';
  const {n,edges,radius}=data,D=edges.length-1;
  legend('mapkey',layer==='ranks'&&!fields.ranks.includes(0)?colors.slice(1):colors);
  c.clearRect(0,0,960,960);if(background.naturalWidth)c.drawImage(background,0,0,960,960);
