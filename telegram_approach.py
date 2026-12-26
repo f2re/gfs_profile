@@ -61,13 +61,13 @@ async def approach_update(update, context):
         telegram_bot._clear_pending(context)
     if event.event_type == "TEXT":
         action = point_reply_action(event.text)
-        if action == "home":
+        if action in {"home", "back"}:
             import telegram_bot
             _ROUTER.sessions.clear(event.platform, event.user_id, event.chat_id)
             await gateway.remove_location_keyboard(event.chat_id)
             await telegram_bot.start(update, context)
             raise ApplicationHandlerStop
-        if action in {"cancel", "back"}:
+        if action == "cancel":
             event = replace(event, event_type="COMMAND", command="cancel", text="/cancel")
 
     await _ROUTER.handle(event, gateway)

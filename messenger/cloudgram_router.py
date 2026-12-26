@@ -8,6 +8,8 @@ from typing import Any, Callable
 
 from geocode import GeoPoint
 
+from .location_history import recent_rows
+from .product_locations import save_choice, select_point
 from .callback_codec import CallbackCodecError, decode_callback, encode_callback
 from .cloudgram_service import (
     MODE_TITLES,
@@ -197,6 +199,7 @@ class CloudgramMessengerRouter(WindgramMessengerRouter):
             f"геолокация {event.location.lat:.4f}, {event.location.lon:.4f}",
             event.platform,
         )
+        await save_choice(self, event, point)
         await self._send_cloudgram_params_card(
             event,
             gateway,
@@ -275,11 +278,9 @@ class CloudgramMessengerRouter(WindgramMessengerRouter):
             await gateway.send_text(event.chat_id, "Сценарий облаков устарел. Начните заново: /cloudgram")
             return
 
-        if data.action == "place":
-            try:
-                point = state.candidates[int(data.value or "")]
-            except (ValueError, IndexError):
-                await gateway.send_text(event.chat_id, "Вариант точки устарел. Повторите /cloudgram.")
+        if data.action in {"place", "recent"}:
+            point = await select_point(self, event, gateway, state, data)
+            if point is None:
                 return
             params = _cloudgram_params(state.params)
             if bool(state.params.get("_direct")):
@@ -354,7 +355,7 @@ class CloudgramMessengerRouter(WindgramMessengerRouter):
         await gateway.send_text(
             event.chat_id,
             "☁️ Облака и осадки · GFS data\n📍 Укажите город, координаты или геолокацию.",
-            keyboard=menu_keyboard([[UiButton("📍 Геолокация", "request_location")]]),
+            keyboard=menu_keyboard([[UiButton("📍 Геолокация", "request_location")], *await recent_rows(self, event, "cloudgram")]),
         )
 
     async def _resolve_cloudgram_point_text(
@@ -384,6 +385,7 @@ class CloudgramMessengerRouter(WindgramMessengerRouter):
             rows.append([UiButton("✖️ Отмена", "callback", encode_callback("cloudgram", "cancel"))])
             await gateway.send_text(event.chat_id, "Найдено несколько точек. Выберите нужную:", keyboard=menu_keyboard(rows))
             return
+        await save_choice(self, event, candidates[0])
         await self._send_cloudgram_params_card(
             event,
             gateway,
@@ -414,6 +416,7 @@ class CloudgramMessengerRouter(WindgramMessengerRouter):
             rows.append([UiButton("✖️ Отмена", "callback", encode_callback("cloudgram", "cancel"))])
             await gateway.send_text(event.chat_id, "Найдено несколько точек. Выберите нужную:", keyboard=menu_keyboard(rows))
             return
+        await save_choice(self, event, candidates[0])
         await self._run_cloudgram(event, gateway, candidates[0], params, parsed.run)
 
     async def _send_cloudgram_params_card(self, event: NormalizedEvent, gateway: MessengerGateway, state: FlowState) -> None:

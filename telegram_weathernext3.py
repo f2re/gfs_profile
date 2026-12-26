@@ -41,7 +41,9 @@ def telegram_markup(keyboard):
     if keyboard is None:
         return None
     if any(button.action == 'request_location' for row in keyboard.rows for button in row):
-        return ReplyKeyboardMarkup([[KeyboardButton('📍 Геолокация', request_location=True)], [KeyboardButton(CANCEL_TEXT)]],
+        rows = [[KeyboardButton('📍 Геолокация', request_location=True)]]
+        rows.extend([KeyboardButton(button.text)] for row in keyboard.rows for button in row if button.action == 'text')
+        return ReplyKeyboardMarkup([*rows, [KeyboardButton(CANCEL_TEXT)]],
                                    resize_keyboard=True, one_time_keyboard=True)
     rows = []
     for row in keyboard.rows:

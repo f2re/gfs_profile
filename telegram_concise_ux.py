@@ -165,7 +165,7 @@ def _patch_route_messages() -> None:
             "<code>Москва -&gt; Санкт-Петербург</code>\n\n"
             "Далее выберите срок, скорость, детализацию и режим.",
             parse_mode=ParseMode.HTML,
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("✖️ Отмена", callback_data="route:cancel")]]),
+            reply_markup=await route.route_point_keyboard(update),
         )
 
     def route_settings_text(state: dict[str, object]) -> str:

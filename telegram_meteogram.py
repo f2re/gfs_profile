@@ -24,7 +24,7 @@ from meteogram_request import MeteogramRequest, parse_meteogram_request
 from meteogram_report import MeteogramReportError, write_meteogram_report
 from telegram_file_send import reply_png_file
 from telegram_ui import is_cancel_text
-from user_location_session import get_recent_locations, match_recent_location_button, remember_location
+from user_location_session import RECENT_LOCATION_PREFIX, get_recent_locations, match_recent_location_button, remember_location
 
 SESSION_KEY = "meteogram_wizard"
 MAX_CONCURRENT_METEOGRAM = max(1, int(os.getenv("MAX_CONCURRENT_METEOGRAM", "2")))
@@ -143,6 +143,7 @@ def _remove_keyboard(message):
 def _type_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("🌐 Одна модель", callback_data="meteo:kind:deterministic"), InlineKeyboardButton("🔀 Ансамбль", callback_data="meteo:kind:ensemble")],
+        [InlineKeyboardButton("📍 Другая точка", callback_data="meteo:point")],
         [InlineKeyboardButton("✖️ Отмена", callback_data="meteo:cancel")],
     ])
 
@@ -451,6 +452,10 @@ async def meteogram_text(update: Update, context) -> None:
         return
     user_id = int(update.effective_user.id if update.effective_user else 0)
     recent = match_recent_location_button(user_id, text)
+    if recent is None and text.startswith(RECENT_LOCATION_PREFIX):
+        await message.reply_text("Точка недоступна. Выберите другую или укажите её заново.",
+                                 reply_markup=_point_keyboard(user_id))
+        raise ApplicationHandlerStop
     try:
         candidates = [recent] if recent is not None else await asyncio.to_thread(search_location_candidates, text, 5)
     except (GeocodeError, ValueError) as exc:
@@ -497,7 +502,8 @@ async def meteogram_callback(update: Update, context) -> None:
     if not query:
         return
     data = query.data or ""
-    if data == "home:meteogram":
+    if data in {"home:meteogram", "meteo:point"}:
+        context.user_data.pop("personal_meteogram", None)
         await query.answer()
         context.user_data[SESSION_KEY] = {"step": "point"}
         try:

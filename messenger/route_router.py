@@ -12,6 +12,8 @@ from typing import Any, Callable
 
 from geocode import GeoPoint
 
+from .location_history import recent_rows
+from .product_locations import pick_recent, save_choice
 from .callback_codec import CallbackCodecError, decode_callback, encode_callback
 from .contracts import MessengerGateway, NormalizedEvent, ProgressEvent, UiButton, UiKeyboard
 from .route_map_router import RouteMapMessengerRouter
@@ -151,11 +153,24 @@ class RouteMessengerRouter(RouteMapMessengerRouter):
         if event.location is None:
             await gateway.send_text(event.chat_id, "В сообщении нет координат геолокации.")
             return
-        origin = GeoPoint(float(event.location.lat), float(event.location.lon), f"геолокация {event.location.lat:.4f}, {event.location.lon:.4f}", event.platform)
+        point = GeoPoint(float(event.location.lat), float(event.location.lon), f"геолокация {event.location.lat:.4f}, {event.location.lon:.4f}", event.platform)
+        await self._accept_route_point(event, gateway, state, point)
+
+    async def _accept_route_point(self, event, gateway, state, point):
+        await save_choice(self, event, point, activate=False)
+        if self.sessions.get(event.platform, event.user_id, event.chat_id) is not state:
+            return
+        if state.step == "await_destination" and state.point is not None:
+            await self._send_route_card(event, gateway, state.point, point, _route_params(state.params))
+            return
         state.step = "await_destination"
-        state.point = origin
+        state.point = point
         self.sessions.set(event.platform, event.user_id, event.chat_id, state)
-        await gateway.send_text(event.chat_id, "Точка старта принята. Теперь укажите город или координаты назначения.")
+        await gateway.send_text(
+            event.chat_id, f"Старт: {point.label}. Выберите пункт назначения или введите город или координаты.",
+            keyboard=menu_keyboard([[UiButton("📍 Финиш из геолокации", "request_location")],
+                                    *await recent_rows(self, event, "route_to")]),
+        )
 
     async def _callback(self, event: NormalizedEvent, gateway: MessengerGateway) -> None:
         try:
@@ -190,6 +205,15 @@ class RouteMessengerRouter(RouteMapMessengerRouter):
             if recipe: await self._send_route_recipe(event, gateway, recipe)
             else: await self._ask_route(event, gateway, dict(DEFAULT_ROUTE_PARAMS))
             return
+        if data.scope in {"route", "route_to"} and data.action == "recent":
+            await gateway.answer_callback(event)
+            state = self.sessions.get(event.platform, event.user_id, event.chat_id)
+            step = "await_route" if data.scope == "route" else "await_destination"
+            point = await pick_recent(self, event, gateway, state if state and state.product == "route" else None,
+                                      data.value, step=step)
+            if point:
+                await self._accept_route_point(event, gateway, state, point)
+            return
         if data.scope != "route":
             await super()._callback(event, gateway); return
         await gateway.answer_callback(event)
@@ -217,7 +241,7 @@ class RouteMessengerRouter(RouteMapMessengerRouter):
 
     async def _ask_route(self, event: NormalizedEvent, gateway: MessengerGateway, params: dict[str, Any]) -> None:
         self.sessions.set(event.platform, event.user_id, event.chat_id, FlowState(product="route", step="await_route", params=_route_params(params)))
-        await gateway.send_text(event.chat_id, "✈️ Маршрут · GFS data\n📍 Введите Москва -> Санкт-Петербург или отправьте геолокацию старта.", keyboard=menu_keyboard([[UiButton("📍 Старт из геолокации", "request_location")]]))
+        await gateway.send_text(event.chat_id, "✈️ Маршрут · GFS data\n📍 Введите Москва → Санкт-Петербург или выберите старт.", keyboard=menu_keyboard([[UiButton("📍 Старт из геолокации", "request_location")], *await recent_rows(self, event, "route")]))
 
     async def _geocode_one(self, query: str) -> GeoPoint:
         candidates = await asyncio.to_thread(self.deps.geocode, query, 1)
@@ -232,12 +256,15 @@ class RouteMessengerRouter(RouteMapMessengerRouter):
             p = _route_params({"lead": parsed.departure_lead, "speed": parsed.speed_kmh, "mode": parsed.mode, "spatial_step": parsed.spatial_step_km})
         except Exception as exc:
             await gateway.send_text(event.chat_id, f"Ошибка маршрута: {exc}"); return
+        await save_choice(self, event, origin, activate=False)
+        await save_choice(self, event, destination, activate=False)
         await self._send_route_card(event, gateway, origin, destination, p)
 
     async def _resolve_route_destination(self, event: NormalizedEvent, gateway: MessengerGateway, origin: GeoPoint, raw: str, params: dict[str, Any]) -> None:
         try: destination = await self._geocode_one(raw)
         except Exception as exc:
             await gateway.send_text(event.chat_id, f"Точка назначения не найдена: {exc}"); return
+        await save_choice(self, event, destination, activate=False)
         await self._send_route_card(event, gateway, origin, destination, _route_params(params))
 
     async def _resolve_route_direct(self, event: NormalizedEvent, gateway: MessengerGateway, raw: str) -> None:
@@ -247,6 +274,8 @@ class RouteMessengerRouter(RouteMapMessengerRouter):
             p = _route_params({"lead": parsed.departure_lead, "speed": parsed.speed_kmh, "mode": parsed.mode, "spatial_step": parsed.spatial_step_km})
         except Exception as exc:
             await gateway.send_text(event.chat_id, f"Ошибка маршрута: {exc}"); return
+        await save_choice(self, event, origin, activate=False)
+        await save_choice(self, event, destination, activate=False)
         # Explicit direct command preserves its requested run.
         await self._run_route(event, gateway, origin, destination, p, parsed.run)
 

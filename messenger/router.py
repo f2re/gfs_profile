@@ -16,7 +16,9 @@ from gfs_core import GfsProfileError
 from . import approach
 from .callback_codec import CallbackCodecError, decode_callback, encode_callback
 from .contracts import MessengerGateway, NormalizedEvent, ProgressEvent, UiButton, UiKeyboard
+from .location_history import point_by_id, private_chat, recent_reply, recent_rows
 from .menu_catalog import HOME_TEXT, compact_point_label, is_cancel_text, product_button_label, product_rows
+from .product_locations import save_choice
 from .profile_service import ParsedProfileInput, build_profile_product, cleanup_product_result, parse_profile_input
 from .state import FlowState, InMemorySessionStore
 
@@ -203,10 +205,12 @@ class MessengerRouter:
                                   FlowState(product="approach", step="await_point"))
                 await gateway.send_text(
                     event.chat_id,
-                    "🧭 Направления подлёта · GFS\n📍 Укажите город, координаты или геолокацию.\n"
-                    "Для расчёта сразу укажите срок, например Москва +24.\n"
-                    "🟢 Сильный сигнал · 🟡 промежуточный · 🔴 без срабатываний · ⚪ неполные данные",
+                    "🧭 Подлёт · модель GFS\n"
+                    "Выберите центр расчёта. Укажите город, координаты или отправьте геолокацию.\n"
+                    "Азимут показывает, откуда идёт подлёт. Расстояние — до центра, высота — над землёй.\n"
+                    "Для расчёта сразу укажите срок, например Москва +24.",
                     keyboard=menu_keyboard([[UiButton("📍 Геолокация", "request_location")],
+                                            *await recent_rows(self, event, "approach"),
                                             [UiButton(approach.SETTINGS_LABEL, "text")]]),
                 )
             return
@@ -256,12 +260,26 @@ class MessengerRouter:
         await gateway.send_text(
             event.chat_id,
             "📈 Профиль · GFS data\n📍 Укажите город, координаты или отправьте геолокацию.",
-            keyboard=UiKeyboard.from_rows([[UiButton("📍 Геолокация", "request_location"), home_button()]]),
+            keyboard=UiKeyboard.from_rows([
+                [UiButton("📍 Геолокация", "request_location")],
+                *await recent_rows(self, event, "profile"),
+                [home_button()],
+            ]),
         )
 
     async def _resolve_point_text(self, event: NormalizedEvent, gateway: MessengerGateway,
                                   raw: str, product: str = "profile") -> None:
         key = event.platform, event.user_id, event.chat_id
+        if event.platform == "telegram" and raw.strip().startswith("🕘"):
+            state = self.sessions.get(*key)
+            point = await recent_reply(self, event, raw)
+            if self.sessions.get(*key) is not state:
+                return
+            if point is None:
+                await gateway.send_text(event.chat_id, f"Точка устарела. Выберите её заново через /{product}.")
+                return
+            await self._choose_point(event, gateway, product, point)
+            return
         if product == "approach":
             request = self.sessions.set(*key, FlowState(product=product, step="await_point"))
         try:
@@ -306,13 +324,20 @@ class MessengerRouter:
             rows.append([UiButton("✖️ Отмена", "callback", cancel)])
             await gateway.send_text(event.chat_id, "Найдено несколько точек. Выберите нужную:", keyboard=UiKeyboard.from_rows(rows))
             return
-        point = candidates[0]
-        if parsed.lead_from_user:
-            await self._run_point_product(event, gateway, product, point, parsed.lead_hour, parsed.run)
+        await self._choose_point(event, gateway, product, candidates[0],
+                                 parsed.lead_hour if parsed.lead_from_user else None, parsed.run)
+
+    async def _choose_point(self, event, gateway, product, point, lead=None, run=None) -> None:
+        """Persist once on selection, before checking GFS. Paging and retries bypass this step."""
+        key = event.platform, event.user_id, event.chat_id
+        state = self.sessions.set(*key, FlowState(product=product, step="choose_lead", point=point, pending_run=run))
+        await save_choice(self, event, point, count=product == "approach" or not hasattr(self, "recipes"))
+        if self.sessions.get(*key) is not state:
             return
-        state = FlowState(product=product, step="choose_lead", point=point, pending_run=parsed.run)
-        self.sessions.set(event.platform, event.user_id, event.chat_id, state)
-        await self._send_lead_picker(event, gateway, state, page=0)
+        if lead is not None:
+            await self._run_point_product(event, gateway, product, point, lead, run)
+        else:
+            await self._send_lead_picker(event, gateway, state, page=0)
 
     async def _location(self, event: NormalizedEvent, gateway: MessengerGateway) -> None:
         if event.location is None:
@@ -327,9 +352,7 @@ class MessengerRouter:
         )
         previous = self.sessions.get(event.platform, event.user_id, event.chat_id)
         product = "approach" if previous and previous.product == "approach" else "profile"
-        state = FlowState(product=product, step="choose_lead", point=point)
-        self.sessions.set(event.platform, event.user_id, event.chat_id, state)
-        await self._send_lead_picker(event, gateway, state, page=0)
+        await self._choose_point(event, gateway, product, point)
 
     async def _callback(self, event: NormalizedEvent, gateway: MessengerGateway) -> None:
         try:
@@ -362,6 +385,18 @@ class MessengerRouter:
             await self._ask_point(event, gateway)
             return
         state = self.sessions.get(event.platform, event.user_id, event.chat_id)
+        if data.scope in {"profile", "approach"} and data.action == "recent":
+            # A saved point is independent of the old process, but cannot override another wizard.
+            point = None
+            if private_chat(event) and (state is None or (state.product == data.scope and state.step == "await_point")):
+                point = await asyncio.to_thread(point_by_id, self, event.platform, event.user_id, data.value)
+                if self.sessions.get(event.platform, event.user_id, event.chat_id) is not state:
+                    return
+            if point is None:
+                await gateway.send_text(event.chat_id, f"Точка устарела. Выберите её заново через /{data.scope}.")
+                return
+            await self._choose_point(event, gateway, data.scope, point)
+            return
         if state is None:
             await gateway.send_text(event.chat_id, "Сценарий устарел после перезапуска. Начните заново: /start")
             return
@@ -390,14 +425,7 @@ class MessengerRouter:
             except (ValueError, IndexError):
                 await gateway.send_text(event.chat_id, "Вариант точки устарел. Повторите запрос.")
                 return
-            if state.pending_lead is not None:
-                await self._run_point_product(event, gateway, state.product, point, state.pending_lead, state.pending_run)
-                return
-            state.point = point
-            state.step = "choose_lead"
-            state.candidates.clear()
-            self.sessions.set(event.platform, event.user_id, event.chat_id, state)
-            await self._send_lead_picker(event, gateway, state, page=0)
+            await self._choose_point(event, gateway, state.product, point, state.pending_lead, state.pending_run)
             return
         if data.action == "lead" or (data.scope == "approach" and data.action == "pack"):
             if state.point is None:

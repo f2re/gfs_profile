@@ -9,6 +9,8 @@ from typing import Any, Callable
 from geocode import GeoPoint
 
 from .aero_router import AeroMessengerRouter
+from .location_history import recent_rows
+from .product_locations import save_choice, select_point
 from .callback_codec import CallbackCodecError, decode_callback, encode_callback
 from .contracts import MessengerGateway, NormalizedEvent, ProgressEvent, UiButton, UiKeyboard
 from .profile_service import cleanup_product_result
@@ -204,6 +206,7 @@ class WindgramMessengerRouter(AeroMessengerRouter):
             f"геолокация {event.location.lat:.4f}, {event.location.lon:.4f}",
             event.platform,
         )
+        await save_choice(self, event, point)
         next_state = FlowState(product="windgram", step="params", point=point, params=_windgram_params(state.params))
         await self._send_windgram_params_card(event, gateway, next_state)
 
@@ -279,11 +282,9 @@ class WindgramMessengerRouter(AeroMessengerRouter):
             await gateway.send_text(event.chat_id, "Сценарий срока × уровень устарел. Начните заново: /windgram")
             return
 
-        if data.action == "place":
-            try:
-                point = state.candidates[int(data.value or "")]
-            except (ValueError, IndexError):
-                await gateway.send_text(event.chat_id, "Вариант точки устарел. Повторите /windgram.")
+        if data.action in {"place", "recent"}:
+            point = await select_point(self, event, gateway, state, data)
+            if point is None:
                 return
             params = _windgram_params(state.params)
             direct = bool(state.params.get("_direct"))
@@ -362,7 +363,7 @@ class WindgramMessengerRouter(AeroMessengerRouter):
         await gateway.send_text(
             event.chat_id,
             "🌬️ Высота × срок · GFS data\n📍 Укажите город, координаты или геолокацию.",
-            keyboard=menu_keyboard([[UiButton("📍 Геолокация", "request_location")]]),
+            keyboard=menu_keyboard([[UiButton("📍 Геолокация", "request_location")], *await recent_rows(self, event, "windgram")]),
         )
 
     async def _resolve_windgram_point_text(
@@ -395,6 +396,7 @@ class WindgramMessengerRouter(AeroMessengerRouter):
             rows.append([UiButton("✖️ Отмена", "callback", encode_callback("windgram", "cancel"))])
             await gateway.send_text(event.chat_id, "Найдено несколько точек. Выберите нужную:", keyboard=menu_keyboard(rows))
             return
+        await save_choice(self, event, candidates[0])
         await self._send_windgram_params_card(
             event,
             gateway,
@@ -428,6 +430,7 @@ class WindgramMessengerRouter(AeroMessengerRouter):
             rows.append([UiButton("✖️ Отмена", "callback", encode_callback("windgram", "cancel"))])
             await gateway.send_text(event.chat_id, "Найдено несколько точек. Выберите нужную:", keyboard=menu_keyboard(rows))
             return
+        await save_choice(self, event, candidates[0])
         await self._run_windgram(event, gateway, candidates[0], params, parsed.run)
 
     async def _send_windgram_params_card(

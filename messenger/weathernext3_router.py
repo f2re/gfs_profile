@@ -12,6 +12,8 @@ from typing import Any, Callable
 from geocode import GeoPoint
 from weathernext3_provider import WeatherNext3Error
 
+from .location_history import recent_rows
+from .product_locations import pick_recent, save_choice, select_point
 from .callback_codec import CallbackCodecError, decode_callback, encode_callback
 from .contracts import MessengerGateway, NormalizedEvent, ProgressEvent, UiButton, UiKeyboard
 from .menu_catalog import is_cancel_text
@@ -190,6 +192,12 @@ class WeatherNext3MessengerRouter(ScheduleMessengerRouter):
             await self._wn3_status(event, gateway)
             return
         if not command and text and state is not None and state.product == "weathernext3" and state.step == "await_point":
+            if event.platform == "telegram" and text.startswith("🕘 "):
+                point = await pick_recent(self, event, gateway, state)
+                if point:
+                    await save_choice(self, event, point)
+                    await self._show_wn3_card(event, gateway, point, state.params)
+                return
             parsed = self.wn3_parser(text)
             defaults = ' '.join(f'{k}={v}' for k, v in normalize_wn3_params(state.params).items())
             merged = self.wn3_parser(defaults + ' ' + text)
@@ -222,6 +230,7 @@ class WeatherNext3MessengerRouter(ScheduleMessengerRouter):
             await gateway.send_text(event.chat_id, "В сообщении нет координат.")
             return
         point = GeoPoint(float(event.location.lat), float(event.location.lon), f"геолокация {event.location.lat:.4f}, {event.location.lon:.4f}", event.platform)
+        await save_choice(self, event, point)
         await self._show_wn3_card(event, gateway, point, state.params)
 
     async def _callback(self, event: NormalizedEvent, gateway: MessengerGateway) -> None:
@@ -232,6 +241,9 @@ class WeatherNext3MessengerRouter(ScheduleMessengerRouter):
                 if len(parts) not in {3, 4} or len(payload.encode()) > 64:
                     raise ValueError('Некорректная кнопка WN3')
                 point, params = self.wn3_cards.get(event, parts[1])
+                state = self.sessions.get(event.platform, event.user_id, event.chat_id)
+                if state and state.product == "weathernext3" and state.step == "choose_place":
+                    await save_choice(self, event, point)
                 self.sessions.set(event.platform, event.user_id, event.chat_id, FlowState(product='weathernext3', step='params', point=point, params=params))
                 event = replace(event, callback_payload=encode_callback('wn3', parts[2], parts[3] if len(parts) == 4 and parts[3] else None))
             except (ValueError, KeyError) as exc:
@@ -285,11 +297,9 @@ class WeatherNext3MessengerRouter(ScheduleMessengerRouter):
         if state is None or state.product != "weathernext3":
             await gateway.send_text(event.chat_id, "Сценарий WeatherNext 3 устарел. Откройте /wn3.")
             return
-        if data.action == "place":
-            try:
-                point = state.candidates[int(data.value or "")]
-            except (ValueError, IndexError):
-                await gateway.send_text(event.chat_id, "Вариант точки устарел. Откройте /wn3 заново.")
+        if data.action in {"place", "recent"}:
+            point = await select_point(self, event, gateway, state, data)
+            if point is None:
                 return
             if state.params.pop("_direct", False):
                 await self._run_wn3(event, gateway, point, state.params)
@@ -345,7 +355,7 @@ class WeatherNext3MessengerRouter(ScheduleMessengerRouter):
         await gateway.send_text(
             event.chat_id,
             "🛰 WeatherNext 3\nУкажите город, координаты или отправьте геолокацию.",
-            keyboard=menu_keyboard([[UiButton("📍 Отправить геолокацию", "request_location")], [UiButton("🏠 Меню", "callback", encode_callback("wn3", "home"))]]),
+            keyboard=menu_keyboard([[UiButton("📍 Отправить геолокацию", "request_location")], *await recent_rows(self, event, "wn3"), [UiButton("🏠 Меню", "callback", encode_callback("wn3", "home"))]]),
         )
 
     async def _resolve_wn3_direct(self, event: NormalizedEvent, gateway: MessengerGateway, raw: str) -> None:
@@ -373,6 +383,7 @@ class WeatherNext3MessengerRouter(ScheduleMessengerRouter):
             await gateway.send_text(event.chat_id, "Найдено несколько точек. Выберите нужную:", keyboard=menu_keyboard(rows))
             return
         point = candidates[0]
+        await save_choice(self, event, point)
         if params.pop("_direct", False):
             await self._run_wn3(event, gateway, point, params)
         else:

@@ -27,6 +27,8 @@ from icing_io import select_icing_run
 from icing_presentation import DISPLAY_UNITS, PRODUCT_HINTS, SOURCE_LABEL, method_help_text
 from forecast_time import forecast_lead_label, forecast_time_lines, run_time_label
 
+from .location_history import recent_rows
+from .product_locations import pick_recent, save_choice
 from .callback_codec import CallbackCodecError, decode_callback, encode_callback
 from .contracts import NormalizedEvent, ProgressEvent, UiButton, UiKeyboard
 from .icing_service import build_icing_product_result
@@ -128,7 +130,8 @@ def _owned_keyboard(keyboard: UiKeyboard, event: NormalizedEvent) -> UiKeyboard:
     for row in keyboard.rows:
         bound = []
         for button in row:
-            if button.action == "callback" and (button.payload or "").startswith("v1|icing|"):
+            if (button.action == "callback" and (button.payload or "").startswith("v1|icing|")
+                    and not button.payload.startswith("v1|icing|recent|")):
                 action, request = icing_request_from_payload(button.payload)
                 button = replace(button, payload=icing_payload(action, request, owner=icing_owner(event)))
             bound.append(button)
@@ -144,8 +147,8 @@ def _region_text(request: IcingRequest) -> str:
     return text
 
 
-def _point_keyboard(request: IcingRequest) -> UiKeyboard:
-    rows = [[UiButton(LABELS["geolocation"], "request_location")]]
+def _point_keyboard(request: IcingRequest, history=()) -> UiKeyboard:
+    rows = [[UiButton(LABELS["geolocation"], "request_location")], *history]
     controls = [_button(LABELS["back_card"], "c", request)]
     if request.point is not None:
         controls.append(_button(LABELS["remove_point"], "d", request))
@@ -284,6 +287,9 @@ class IcingMessengerRouter(CloudgramMessengerRouter):
             try:
                 request = self.icing_parser(raw)
                 if raw:
+                    if request.point is not None:
+                        lat, lon = request.point
+                        await save_choice(self, event, GeoPoint(lat, lon, f"{lat:.4f}, {lon:.4f}", event.platform), count=True)
                     await self._run_icing(event, gateway, request)
                 else:
                     await self._icing_menu(event, gateway, request)
@@ -303,6 +309,10 @@ class IcingMessengerRouter(CloudgramMessengerRouter):
                     await self._icing_card(event, gateway, replace(request, point=None), note="Пункт убран с карты.")
                 elif reply_action == "home":
                     await self._start(event, gateway)
+                elif event.platform == "telegram" and text.startswith("🕘 "):
+                    point = await pick_recent(self, event, gateway, state)
+                    if point:
+                        await self._icing_accept_point(event, gateway, request, point)
                 else:
                     await self._icing_find_point(event, gateway, request, text)
             else:
@@ -317,7 +327,7 @@ class IcingMessengerRouter(CloudgramMessengerRouter):
             if event.location is None:
                 await self._icing_point_prompt(event, gateway, request, note="В сообщении нет координат геолокации.")
             else:
-                point = GeoPoint(event.location.lat, event.location.lon, "Геолокация", event.platform)
+                point = GeoPoint(event.location.lat, event.location.lon, f"геолокация {event.location.lat:.4f}, {event.location.lon:.4f}", event.platform)
                 await self._icing_accept_point(event, gateway, request, point)
             return
         await super()._location(event, gateway)
@@ -344,6 +354,12 @@ class IcingMessengerRouter(CloudgramMessengerRouter):
             # Cancelling or navigating while the transport acknowledges a button
             # must not let the late callback restore the old point-selection flow.
             return
+        if data.action == "recent":
+            state = callback_state if callback_state and callback_state.product == "icing" else None
+            point = await pick_recent(self, event, gateway, state, data.value)
+            if point:
+                await self._icing_accept_point(event, gateway, state.params["request"], point)
+            return
         try:
             action, request = icing_request_from_payload(event.callback_payload or "", owner=icing_owner(event))
             if action == "h":
@@ -358,13 +374,14 @@ class IcingMessengerRouter(CloudgramMessengerRouter):
                 if request.point is None:
                     raise ValueError("В кнопке не указан пункт карты")
                 state = self.sessions.get(event.platform, event.user_id, event.chat_id)
-                label = "Выбранный пункт"
+                lat, lon = request.point
+                point = GeoPoint(lat, lon, f"{lat:.4f}, {lon:.4f}", event.platform)
                 if state is not None and state.product == "icing":
                     for candidate in state.candidates:
                         if (round(candidate.lat, 4), round(candidate.lon, 4)) == request.point:
-                            label = candidate.label
+                            point = candidate
                             break
-                await self._icing_card(event, gateway, request, note=f"Отмечен пункт: {label}.")
+                await self._icing_accept_point(event, gateway, request, point)
             elif action == "u":
                 self._icing_run_cache.pop(self._icing_run_key(replace(request, run=None)), None)
                 await self._icing_card(event, gateway, replace(request, run=None))
@@ -557,7 +574,8 @@ class IcingMessengerRouter(CloudgramMessengerRouter):
             "📍 Пункт на карте\nНапишите город или координаты (55.75 37.62), "
             "либо отправьте геолокацию.\nПункт будет отмечен на карте; район и срок сохраняются.\n\n"
             + _region_text(request))
-        await self._icing_page(event, gateway, request, text, _point_keyboard(request), step="await_point")
+        history = await recent_rows(self, event, "icing")
+        await self._icing_page(event, gateway, request, text, _point_keyboard(request, history), step="await_point")
 
     async def _icing_accept_point(self, event, gateway, request, point):
         try:
@@ -565,7 +583,10 @@ class IcingMessengerRouter(CloudgramMessengerRouter):
         except (GfsProfileError, TypeError, ValueError) as exc:
             await self._icing_point_prompt(event, gateway, request, note=f"Не удалось отметить пункт: {exc}")
             return
-        await self._icing_card(event, gateway, selected, note=f"Отмечен пункт: {point.label}.")
+        state = self.sessions.get(event.platform, event.user_id, event.chat_id)
+        await save_choice(self, event, point, count=True)
+        if self.sessions.get(event.platform, event.user_id, event.chat_id) is state:
+            await self._icing_card(event, gateway, selected, note=f"Отмечен пункт: {point.label}.")
 
     async def _icing_find_point(self, event, gateway, request, query):
         state, display_event = await self._icing_page(event, gateway, request,

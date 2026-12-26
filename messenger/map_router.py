@@ -12,6 +12,8 @@ from forecast_time import forecast_lead_label, forecast_range_lines
 from geocode import GeoPoint
 from composite_map import MAP_RADIUS_CHOICES
 
+from .location_history import recent_rows
+from .product_locations import save_choice, select_point
 from .callback_codec import CallbackCodecError, decode_callback, encode_callback
 from .icing_router import IcingMessengerRouter
 from .contracts import MessengerGateway, NormalizedEvent, ProgressEvent, UiButton, UiKeyboard
@@ -161,6 +163,7 @@ class MapMessengerRouter(IcingMessengerRouter):
             await gateway.send_text(event.chat_id, "В сообщении нет координат геолокации.")
             return
         point = GeoPoint(float(event.location.lat), float(event.location.lon), f"геолокация {event.location.lat:.4f}, {event.location.lon:.4f}", event.platform)
+        await save_choice(self, event, point)
         await self._send_card(event, gateway, FlowState(product="map", step="params", point=point, params=_params(state.params)))
 
     async def _callback(self, event: NormalizedEvent, gateway: MessengerGateway) -> None:
@@ -221,11 +224,10 @@ class MapMessengerRouter(IcingMessengerRouter):
         state = self.sessions.get(event.platform, event.user_id, event.chat_id)
         if state is None or state.product != "map":
             await gateway.send_text(event.chat_id, "Сценарий карты устарел. Начните заново: /map"); return
-        if data.action == "place":
-            try:
-                point = state.candidates[int(data.value or "")]
-            except (ValueError, IndexError):
-                await gateway.send_text(event.chat_id, "Вариант точки устарел. Повторите /map."); return
+        if data.action in {"place", "recent"}:
+            point = await select_point(self, event, gateway, state, data)
+            if point is None:
+                return
             if state.params.get("_direct"):
                 p = _params(state.params); p.pop("_direct", None)
                 await self._run(event, gateway, point, p, state.pending_run)
@@ -277,7 +279,7 @@ class MapMessengerRouter(IcingMessengerRouter):
 
     async def _ask_map_point(self, event: NormalizedEvent, gateway: MessengerGateway, params: dict[str, Any]) -> None:
         self.sessions.set(event.platform, event.user_id, event.chat_id, FlowState(product="map", step="await_point", params=_params(params)))
-        await gateway.send_text(event.chat_id, "🗺️ Карта · GFS data\n📍 Укажите город, координаты или геолокацию.", keyboard=menu_keyboard([[UiButton("📍 Геолокация", "request_location")]]))
+        await gateway.send_text(event.chat_id, "🗺️ Карта · GFS data\n📍 Укажите город, координаты или геолокацию.", keyboard=menu_keyboard([[UiButton("📍 Геолокация", "request_location")], *await recent_rows(self, event, "map")]))
 
     async def _resolve_point(self, event: NormalizedEvent, gateway: MessengerGateway, raw: str, params: dict[str, Any]) -> None:
         try:
@@ -291,6 +293,7 @@ class MapMessengerRouter(IcingMessengerRouter):
             self.sessions.set(event.platform, event.user_id, event.chat_id, state)
             rows = [[UiButton(_short_label(point), "callback", encode_callback("map", "place", index))] for index, point in enumerate(state.candidates)]
             await gateway.send_text(event.chat_id, "Найдено несколько точек. Выберите нужную:", keyboard=menu_keyboard(rows)); return
+        await save_choice(self, event, candidates[0])
         await self._send_card(event, gateway, FlowState(product="map", step="params", point=candidates[0], params=_params(params)))
 
     async def _resolve_direct(self, event: NormalizedEvent, gateway: MessengerGateway, raw: str) -> None:
@@ -307,6 +310,7 @@ class MapMessengerRouter(IcingMessengerRouter):
             self.sessions.set(event.platform, event.user_id, event.chat_id, state)
             rows = [[UiButton(_short_label(point), "callback", encode_callback("map", "place", index))] for index, point in enumerate(state.candidates)]
             await gateway.send_text(event.chat_id, "Найдено несколько точек. Выберите нужную:", keyboard=menu_keyboard(rows)); return
+        await save_choice(self, event, candidates[0])
         await self._run(event, gateway, candidates[0], p, parsed.run)
 
     async def _send_card(self, event: NormalizedEvent, gateway: MessengerGateway, state: FlowState) -> None:
