@@ -15,7 +15,7 @@ from telegram.ext import ApplicationHandlerStop
 from approach_product import ApproachResult
 from approach_settings import operator_settings
 from geocode import GeoPoint, parse_coordinates
-from gfs_core import GfsRun, canonical_leads
+from gfs_core import GfsProfileError, GfsRun, canonical_leads
 from messenger.approach import OPEN, SETTINGS_LABEL
 from messenger.callback_codec import decode_callback, encode_callback
 from messenger.contracts import Location, NormalizedEvent, PlatformMessage
@@ -116,6 +116,107 @@ class ApproachMessengerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([c.args[1].name for c in gateway.send_image.await_args_list],
                              ["matrix.png", "overview.png", "comparison.png", "time_section.png"])
             self.assertEqual(gateway.send_file.await_count, 2)
+
+    async def test_download_error_retry_same_point_and_new_run(self):
+        for platform in ("telegram", "max", "vk"):
+            with self.subTest(platform=platform):
+                gateway = self.gateway(platform)
+                self.router.deps.latest_run_for_lead = lambda _: self.run
+                await self.send(gateway, "/approach 60.0 30.375")
+                action = "lead" if platform == "vk" else "pack"
+                original = self.payload(gateway, action, 24)
+                self.build.side_effect = GfsProfileError(
+                    "Не удалось загрузить поля GFS: 500 Server Error for url: https://nomads.example/?file=f024")
+                with self.assertLogs("messenger.approach", level="ERROR"):
+                    await self.send(gateway, payload=original)
+                    await self.router.approaches.wait_idle()
+                failure = gateway.edit_text.call_args
+                self.assertIn("+24 ч", failure.args[2])
+                self.assertIn("30.375", failure.args[2])
+                self.assertIn("GFS", failure.args[2])
+                self.assertNotRegex(failure.args[2], r"nomads|https|file=|Server Error")
+                self.assertIn([SETTINGS_LABEL], [[b.text for b in row] for row in failure.kwargs["keyboard"].rows])
+                gateway.send_image.assert_not_awaited()
+                retry = self.payload(gateway, action, 24)
+                self.assertNotEqual(original, retry)
+                self.build.side_effect = None
+                fresh = GfsRun("20261226", "06")
+                self.router.deps.latest_run_for_lead = lambda _: fresh
+                await self.send(gateway, payload=retry)
+                await self.router.approaches.wait_idle()
+                self.assertEqual(self.build.call_args.args[:3], (60, 30.375, 24))
+                self.assertEqual(self.build.call_args.kwargs["run"], fresh)
+                self.assertEqual(self.build.call_args.kwargs.get("force_timed", False), action == "pack")
+                self.assertEqual(gateway.send_image.await_count, 2)
+                self.assertIsNone(self.router.sessions.get(platform, "42", "7"))
+
+    async def test_direct_error_change_lead_keep_pinned_run(self):
+        gateway = self.gateway("telegram")
+        reason = "Недостаточно высотных или приземных полей GFS"
+        self.build.side_effect = GfsProfileError(reason)
+        with self.assertLogs("messenger.approach", level="ERROR"):
+            await self.send(gateway, "/approach Москва run=20261226/00 +24")
+            await self.router.approaches.wait_idle()
+        self.assertIn(reason, gateway.edit_text.call_args.args[2])
+        await self.send(gateway, payload=self.payload(gateway, "leadpage", 0))
+        self.build.side_effect = None
+        await self.send(gateway, payload=self.payload(gateway, "lead", 48))
+        await self.router.approaches.wait_idle()
+        self.assertEqual(self.build.call_args.args[:4], (55.75, 37.62, 48, "Москва"))
+        self.assertEqual(self.build.call_args.kwargs["run"], GfsRun("20261226", "00"))
+
+    async def test_failed_idx_can_retry_before_work_starts(self):
+        gateway = self.gateway("max")
+        await self.send(gateway, "/approach Москва")
+        with patch.object(self.router.deps, "latest_run_for_lead", side_effect=OSError("https://nomads.example/")):
+            await self.send(gateway, payload=self.payload(gateway, "lead", 48))
+        self.build.assert_not_called()
+        failure = gateway.send_text.call_args
+        self.assertNotIn("https", failure.args[1])
+        retry = failure.kwargs["keyboard"].rows[0][0]
+        self.assertIn("+48 ч", retry.text)
+        await self.send(gateway, payload=retry.payload)
+        await self.router.approaches.wait_idle()
+        self.assertEqual(self.build.call_args.args[:3], (55.75, 37.62, 48))
+
+    async def test_geocoder_failure_and_bad_lead_are_actionable(self):
+        gateway = self.gateway("max")
+        with patch.object(self.router.deps, "geocode", side_effect=OSError("https://example.org/?q=city")):
+            await self.send(gateway, "/approach Москва")
+        message = gateway.send_text.call_args.args[1]
+        self.assertNotIn("https", message)
+        self.assertIn("координаты", message)
+        await self.send(gateway, "Москва +121")
+        self.assertIn("+384", gateway.send_text.call_args.args[1])
+        self.build.assert_not_called()
+
+    async def test_uneditable_status_does_not_hide_result_or_duplicate_media(self):
+        gateway = self.gateway("telegram")
+        gateway.edit_text.side_effect = RuntimeError("message deleted")
+        with self.assertLogs("messenger.approach", level="WARNING"):
+            await self.send(gateway, "/approach Москва +24")
+            await self.router.approaches.wait_idle()
+        self.assertEqual(gateway.send_text.call_args.args[1], "готово")
+        self.assertEqual(gateway.send_image.await_count, 2)
+        self.assertEqual(gateway.send_file.await_count, 2)
+
+    async def test_failed_job_cannot_overwrite_newer_point(self):
+        gateway = self.gateway("telegram")
+        self.router.gfs_semaphore = asyncio.Semaphore(1)
+        self.build.side_effect = ValueError("https://nomads.example/")
+        with self.assertLogs("messenger.approach", level="ERROR"):
+            async with self.router.gfs_semaphore:
+                await self.send(gateway, "/approach Москва +24")
+                await self.send(gateway, "/approach 60.0 30.375")
+                current = self.payload(gateway, "lead", 3)
+            await self.router.approaches.wait_idle()
+        failure = gateway.edit_text.call_args
+        self.assertNotIn("https", failure.args[2])
+        self.assertFalse(any("Повторить" in b.text for row in failure.kwargs["keyboard"].rows for b in row))
+        self.build.side_effect = None
+        await self.send(gateway, payload=current)
+        await self.router.approaches.wait_idle()
+        self.assertEqual(self.build.call_args.args[:3], (60, 30.375, 3))
 
     async def test_comparison_sends_three_images_matrix_and_bundle(self):
         self.build.return_value = ApproachResult("240", b"static", b"cuts", b"axis", b"zip", b"timed",

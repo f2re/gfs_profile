@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
+import secrets
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -13,6 +15,7 @@ from gfs_core import GfsProfileError
 from .callback_codec import encode_callback
 from .mini_launch import launch_rows
 from .contracts import MessengerGateway, NormalizedEvent, UiButton, UiKeyboard
+from .state import FlowState
 
 LOG = logging.getLogger(__name__)
 RADII_KM = ("100", "200", "300", "500")
@@ -24,8 +27,31 @@ OPEN = encode_callback("product", "open", "approach")
 SETTINGS = UiButton(SETTINGS_LABEL, "callback", encode_callback("approach", "settings"))
 HOME = UiButton("🏠 Меню", "callback", encode_callback("flow", "home"))
 NEW_POINT = UiButton("📍 Другая точка", "callback", OPEN)
-RESULT_KEYS = UiKeyboard.from_rows([[NEW_POINT, SETTINGS], [HOME]])
+RESULT_KEYS = UiKeyboard.from_rows([[SETTINGS], [NEW_POINT, HOME]])
 CANCEL_KEYS = UiKeyboard.from_rows([[UiButton("✖️ Остановить", "callback", encode_callback("approach", "cancel"))]])
+
+
+def point_payload(state: FlowState, action: str, value: int) -> str:
+    if "_point_token" not in state.params:
+        state.params["_point_token"] = secrets.token_hex(4)
+    return encode_callback("approach", action, f"{state.params['_point_token']}.{value}")
+
+
+def retry_keys(state: FlowState, lead: int, *, pack: bool) -> UiKeyboard:
+    retry = UiButton(f"🔄 Повторить +{lead} ч", "callback", point_payload(state, "pack" if pack else "lead", lead))
+    change = UiButton("🕒 Другой срок", "callback", point_payload(state, "leadpage", 0))
+    return UiKeyboard.from_rows([[retry], [change], *RESULT_KEYS.rows])
+
+
+def error_message(exc: Exception) -> str:
+    """Only short, localised diagnostics belong in the chat and Mini App."""
+    if isinstance(exc, GfsProfileError):
+        detail = str(exc).strip()
+        if 0 < len(detail) <= 180 and re.fullmatch(
+                r"(?:[А-Яа-яЁё0-9 +.,()°…–—-]|GFS|NOMADS|GRIB|UTC)+", detail):
+            return detail
+        return "Не удалось получить данные GFS. Повторите позже или выберите другой срок."
+    return "Не удалось завершить расчёт GFS. Повторите позже."
 
 
 async def show_settings(event: NormalizedEvent, gateway: MessengerGateway, argument: str = "", *,
@@ -46,9 +72,9 @@ async def show_settings(event: NormalizedEvent, gateway: MessengerGateway, argum
     speeds = [UiButton(f"{v} км/ч", "callback", encode_callback("approach", "speed", v))
               for v in SPEEDS]
     timed = [UiButton(label, "callback", encode_callback("approach", "timed", value))
-             for label, value in (("⏱ Все 12 секторов", "on"), ("Только срезы", "off"))]
-    back = (UiButton("🕒 К выбору срока", "callback", encode_callback("approach", "leadpage", f"{point_token}.0"))
-            if point_token else UiButton("🧭 Направления подлёта", "callback", OPEN))
+             for label, value in (("⏱ 12 секторов", "on"), ("Только срезы", "off"))]
+    back = (UiButton("🕒 К срокам", "callback", encode_callback("approach", "leadpage", f"{point_token}.0"))
+            if point_token else UiButton("🧭 Подлёт", "callback", OPEN))
     def button(label, page):
         return UiButton(label, "callback", encode_callback("approach", "panel", page))
 
@@ -60,7 +86,7 @@ async def show_settings(event: NormalizedEvent, gateway: MessengerGateway, argum
     elif panel == "motion":
         rows = [speeds[:2], speeds[2:], timed, [button("Входной сектор", "sector"), button("Назад", "main")]]
     else:
-        rows = [presets, heights[:3], heights[3:], [button("⏱ Скорость", "motion"),
+        rows = [presets[:2], presets[2:], heights[:3], heights[3:], [button("⏱ Скорость", "motion"),
                 button("🧭 Сектор", "sector")], [back, HOME]]
     keyboard = UiKeyboard.from_rows([*launch_rows(event), *rows])
     if event.event_type == "CALLBACK" and event.message_id and (argument or panel):
@@ -112,21 +138,30 @@ class ApproachJobs:
 
     async def start(self, router, event, gateway, point, lead, run, *, pack=False):
         key = self.key(event)
-        router.sessions.clear(*key)
         if key in self.jobs:
             await gateway.send_text(event.chat_id, "Расчёт уже идёт. /status · /cancel")
             return
+        # Keep only a user-pinned run. Retrying an automatic selection rechecks fXXX.idx.
+        previous = router.sessions.get(*key)
+        pinned = previous.pending_run if previous and previous.step == "choose_lead" else run
+        state = FlowState(product="approach", step="calculating", point=point, pending_run=pinned)
+        router.sessions.set(*key, state)
         header = f"🧭 Направления подлёта · +{lead} ч\n📍 {point.label}\n"
         job = self.jobs[key] = _Job(Event(), header + f"Проверяю GFS f{lead:03d}.idx…")
         try:
             status = await gateway.send_text(event.chat_id, job.text, keyboard=CANCEL_KEYS)
             job.status_id = status.message_id
-            job.task = asyncio.create_task(self._work(router, event, gateway, point, lead, run, header, job, pack))
+            job.task = asyncio.create_task(self._work(router, event, gateway, state, lead, run, header, job, pack))
         except BaseException:
             self.jobs.pop(key, None)
+            if router.sessions.get(*key) is state:
+                router.sessions.clear(*key)
             raise
 
-    async def _work(self, router, event, gateway, point, lead, run, header, job, pack):
+    async def _work(self, router, event, gateway, state, lead, run, header, job, pack):
+        point = state.point
+        key = self.key(event)
+        result = None
         loop = asyncio.get_running_loop()
 
         def update(message):
@@ -141,6 +176,16 @@ class ApproachJobs:
 
         async def edit(text, keyboard=None):
             await gateway.edit_text(event.chat_id, job.status_id, text, keyboard=keyboard)
+
+        async def finish(text, keyboard):
+            try:
+                await edit(text, keyboard)
+            except Exception:
+                LOG.warning("Could not edit approach status", exc_info=True)
+                try:
+                    await gateway.send_text(event.chat_id, text, keyboard=keyboard)
+                except Exception:
+                    LOG.warning("Could not deliver approach status", exc_info=True)
 
         try:
             from approach_product import build_approach
@@ -164,7 +209,7 @@ class ApproachJobs:
                     result = await task
 
             if job.cancel.is_set():
-                await edit("Расчёт подлёта отменён.", RESULT_KEYS)
+                await finish("Расчёт подлёта отменён.", RESULT_KEYS)
                 return
             job.text = header + "Отправляю карту, разрезы и таблицы…"
             with TemporaryDirectory(prefix="gfs-approach-") as folder:
@@ -187,7 +232,7 @@ class ApproachJobs:
                     ("approach.zip", result.bundle, "Карта по высотам и все ячейки · распакуйте ZIP и откройте approach.html"),
                 ):
                     if job.cancel.is_set():
-                        await edit("Отправка остановлена.", RESULT_KEYS)
+                        await finish("Отправка остановлена.", RESULT_KEYS)
                         return
                     if not data:
                         continue
@@ -197,18 +242,24 @@ class ApproachJobs:
                         await gateway.send_image(event.chat_id, path, caption=caption)
                     else:
                         await gateway.send_file(event.chat_id, path, filename=name, caption=caption)
-            await edit(result.summary, UiKeyboard.from_rows([*launch_rows(event, point, lead), *RESULT_KEYS.rows]))
+            await finish(result.summary, UiKeyboard.from_rows([*launch_rows(event, point, lead), *RESULT_KEYS.rows]))
         except Exception as exc:
+            keyboard = RESULT_KEYS
+            detail = "Расчёт подлёта отменён."
             if not job.cancel.is_set():
                 LOG.exception("Approach product failed")
-            detail = (str(exc)[:500] if isinstance(exc, (GfsProfileError, ValueError))
-                      else "Не удалось получить или отправить продукцию. Повторите /approach.")
-            try:
-                await edit("Расчёт подлёта отменён." if job.cancel.is_set() else detail, RESULT_KEYS)
-            except Exception:
-                LOG.warning("Could not deliver approach status", exc_info=True)
+                detail = header + (error_message(exc) if result is None else
+                                   "Не удалось отправить все результаты. Повторите позже.")
+                # Do not replace a newer point or reopen a dismissed wizard.
+                if router.sessions.get(*key) is state:
+                    state.step = "choose_lead"
+                    router.sessions.set(*key, state)
+                    keyboard = retry_keys(state, lead, pack=pack)
+            await finish(detail, keyboard)
         finally:
-            self.jobs.pop(self.key(event), None)
+            self.jobs.pop(key, None)
+            if state.step == "calculating" and router.sessions.get(*key) is state:
+                router.sessions.clear(*key)
 
     async def wait_idle(self):
         await asyncio.gather(*(job.task for job in self.jobs.values() if job.task is not None))

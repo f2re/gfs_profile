@@ -18,6 +18,7 @@ from fastapi import FastAPI
 
 from approach_settings import operator_settings
 from geocode import GeoPoint
+from gfs_core import GfsProfileError
 from messenger.approach_mini import MiniApp
 from messenger.contracts import NormalizedEvent, UiKeyboard
 from messenger.max.gateway import MaxGateway, _keyboard_attachment
@@ -135,6 +136,18 @@ class MiniTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(operator_settings(pf, 88).speed, 360)
                 self.mini.expire((pf,"77"), key)
                 self.assertEqual((await self.post(pf, "result", id=key)).status_code, 404)
+
+    async def test_failed_download_does_not_expose_request(self):
+        error = GfsProfileError("Ошибка GFS: 500 Server Error for url: https://nomads.example/?file=f024")
+        with patch("messenger.approach_mini.make_result", side_effect=error):
+            for platform in ("telegram", "max"):
+                with self.assertLogs("messenger.approach_mini", level="ERROR"):
+                    response = await self.post(platform, "calculate", lead=24, point=dict(lat=60, lon=30.375))
+                    await self.mini.jobs[platform, "77"].task
+                status = (await self.post(platform, "status", id=response.json()["id"])).json()
+                self.assertEqual(status["state"], "error")
+                self.assertIn("GFS", status["message"])
+                self.assertNotRegex(status["message"], r"nomads|https|file=|Server Error")
 
     async def test_validation_and_stop(self):
         params = dict(lead=24, point=dict(lat=55, lon=37))

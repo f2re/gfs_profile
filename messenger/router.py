@@ -4,7 +4,6 @@ from feature_flags import DISABLED_SOURCE_MESSAGE, disabled_input, product_avail
 
 import asyncio
 import os
-import secrets
 from dataclasses import dataclass, replace
 from threading import Lock
 from typing import Any, Callable
@@ -12,6 +11,7 @@ from typing import Any, Callable
 from forecast_menu import UNVERIFIED_TIME_TEXT, ensure_menu_run, menu_run
 from forecast_time import forecast_lead_label, forecast_time_lines, forecast_range_lines
 from forecast_presentation import FORECAST_READING_HELP
+from gfs_core import GfsProfileError
 
 from . import approach
 from .callback_codec import CallbackCodecError, decode_callback, encode_callback
@@ -276,7 +276,15 @@ class MessengerRouter:
             if product == "approach" and self.sessions.get(*key) is not request:
                 return  # Cancelled or superseded while the geocoder was running.
         except Exception as exc:
-            await gateway.send_text(event.chat_id, f"Ошибка: {exc}")
+            if product == "approach":
+                if self.sessions.get(*key) is not request:
+                    return
+                message = ("Проверьте срок GFS. До +120 ч шаг 1 ч, дальше до +384 ч шаг 3 ч."
+                           if isinstance(exc, GfsProfileError) else
+                           "Проверьте название города или отправьте координаты. Пример — Москва +24.")
+                await gateway.send_text(event.chat_id, message)
+            else:
+                await gateway.send_text(event.chat_id, f"Ошибка: {exc}")
             return
         if not candidates:
             await gateway.send_text(event.chat_id, "Точка не найдена. Уточните город или используйте координаты.")
@@ -403,7 +411,7 @@ class MessengerRouter:
             if lead not in self.deps.leads():
                 await gateway.send_text(event.chat_id, "Этот срок GFS недоступен.")
                 return
-            run = await self._forecast_selection_run(event, gateway, state, lead)
+            run = await self._forecast_selection_run(event, gateway, state, lead, pack=data.action == "pack")
             if (run is None or self.sessions.get(event.platform, event.user_id, event.chat_id) is not state
                     or state.params.get("_forecast_lead", lead) != lead
                     or (data.scope == "approach" and token != _approach_token(state))):
@@ -426,7 +434,7 @@ class MessengerRouter:
         return await ensure_menu_run(state.params, self.default_lead if lead is None else lead,
                                      self.deps.latest_run, explicit_run=state.pending_run)
 
-    async def _forecast_selection_run(self, event, gateway, state: FlowState, lead: int, *, notify=True):
+    async def _forecast_selection_run(self, event, gateway, state: FlowState, lead: int, *, notify=True, pack=False):
         token = int(state.params.get("_forecast_selection", 0)) + 1
         state.params["_forecast_selection"] = token
         previous = menu_run(state.params)
@@ -437,7 +445,11 @@ class MessengerRouter:
             return None
         if run is None:
             if notify and state.params.get("_forecast_error"):
-                await gateway.send_text(event.chat_id, UNVERIFIED_TIME_TEXT)
+                if state.product == "approach":
+                    await gateway.send_text(event.chat_id, f"📍 {state.point.label} · +{lead} ч\n{UNVERIFIED_TIME_TEXT}",
+                                            keyboard=approach.retry_keys(state, lead, pack=pack))
+                else:
+                    await gateway.send_text(event.chat_id, UNVERIFIED_TIME_TEXT)
             return None
         if notify and previous is not None and run != previous:
             await gateway.send_text(event.chat_id, "Для выбранного срока доступен другой цикл:\n" + forecast_time_lines(run, lead))
@@ -617,9 +629,7 @@ def _approach_token(state: FlowState | None) -> str:
 
 def _point_payload(state: FlowState, action: str, value: int) -> str:
     if state.product == "approach":
-        if "_point_token" not in state.params:
-            state.params["_point_token"] = secrets.token_hex(4)
-        return encode_callback(state.product, action, f"{state.params['_point_token']}.{value}")
+        return approach.point_payload(state, action, value)
     return encode_callback(state.product, action, value)
 
 

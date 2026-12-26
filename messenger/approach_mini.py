@@ -19,6 +19,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 
 from approach_settings import HAZARDS, LIMITS, operator_settings
 from gfs_core import GfsProfileError
+from .approach import error_message
 from .mini_launch import public_base
 from .platform_config import max_status, telegram_status
 
@@ -213,11 +214,9 @@ class MiniApp:
             job.state, job.message = "done", "Готово"
         except Exception as exc:
             job.state = "error"
-            if isinstance(exc, GfsProfileError):
-                job.message = str(exc)[:300]
-            else:
+            if not job.cancel.is_set():
                 LOG.exception("Mini App calculation failed")
-                job.message = "Не удалось завершить расчёт GFS. Повторите позже."
+            job.message = error_message(exc)
         finally:
             if job.cancel.is_set():
                 job.state, job.message, job.result = "cancelled", "Расчёт остановлен.", b""
