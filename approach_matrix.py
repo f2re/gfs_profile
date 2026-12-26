@@ -12,8 +12,52 @@ from approach_sectors import COLUMN
 from approach_time import (BITS, CAUSES, Layer, _advance, _edges, _prepare, _trace, _verify)
 from gfs_core import GfsProfileError
 
-LABEL = {"clear": "Без сигналов", "yellow": "Средний сигнал",
-         "blocked": "Разрыв по сетке", "unknown": "Нет оценки"}
+LABEL = {"clear": "До центра без срабатываний", "yellow": "До центра с жёлтыми участками",
+         "blocked": "Путь не найден", "unknown": "Нет оценки"}
+CODES = {
+    "head": ("Встр", "Встречный ветер"), "cross": ("Бок", "Боковой ветер"),
+    "temp": ("Т", "Низкая температура"), "ceiling": ("ВНГО", "Нижняя граница облаков"),
+    "icing": ("Лёд", "Обледенение"), "turbulence": ("Блт", "Болтанка"),
+    "cb": ("Cb", "Кучево-дождевые облака"), "thunder": ("Г", "Гроза"),
+    "severe": ("ОЯ", "Опасное явление"), "showers": ("Лв", "Ливень"),
+    "fog": ("Тм", "Туман"), "mist": ("Д", "Дымка"), "blizzard": ("М", "Метель"),
+    "vertical": ("↕", "Набор / снижение"), "bounds": ("Выс", "Вне 250–5000 м"),
+    "finish": ("Ц", "Высота в центре"), "missing": ("?", "Не хватает данных"),
+    "limit": ("Нп", "Проверка не завершена"),
+}
+
+
+def interval_code(row):
+    # The most frequent cause on the entire path may differ from the first one.
+    return row.get("first_code", row["code"])
+
+
+def cause_text(row, prefs=None):
+    code = interval_code(row)
+    if row["status"] == "unknown":
+        return row["reason"] or CODES.get(code, ("", ""))[1]
+    name = CODES.get(code, ("", row["reason"]))[1]
+    if code == "ceiling":
+        name = "ВНГО в центре"
+    if prefs is None or code not in ("head", "cross", "ceiling", "temp"):
+        return name
+    low, high = getattr(prefs, code)
+    unit = {"ceiling": "м", "temp": "°C"}.get(code, "м/с")
+    if row["status"] == "yellow":
+        limit = f"{low:g}…{high:g}"
+    else:
+        limit = f"> {high:g}" if code in ("head", "cross") else f"< {low:g}"
+    return f"{name} {limit.replace('.', ',')} {unit}"
+
+
+def detail(row, prefs=None):
+    km = row["km"]
+    cause = cause_text(row, prefs)
+    if km is None:
+        return cause
+    label = {"yellow": "Первый жёлтый участок", "blocked": "Остановка",
+             "unknown": "Участок"}[row["status"]]
+    return f"{label} {km+10}–{km} км от центра · {cause}"
 
 
 def _row(origin, status, code="", reason="", km=None, track=None):
@@ -60,10 +104,10 @@ def _failure(origin, report):
         return _row(origin, "blocked", "finish", "Высота в центре недостижима с шагом 250 м", km)
     if origin in report["gaps"]:
         gap = report["gaps"][origin]
-        return _row(origin, "unknown", "missing", "На одном из переходов не хватает данных", (gap-1)*10)
+        return _row(origin, "unknown", "missing", "Не хватает данных GFS", (gap-1)*10)
     code, reason = _reasons(masks)
     if not code:
-        return _row(origin, "unknown", "limit", "Причина разрыва не определена", km)
+        return _row(origin, "unknown", "limit", "Не удалось определить причину остановки", km)
     return _row(origin, "blocked", code, reason, km)
 
 
@@ -113,6 +157,7 @@ def _pass(ids, prepared, edges, start, prefs, cancel_event, corrections, cap, pr
             code, reason = _reasons(masks[yellow])
             km = int(track["km"][yellow[0]+1])
             results[origin] = _row(origin, "yellow", code, reason, km, track)
+            results[origin]["first_code"] = _reasons(masks[yellow[:1]])[0]
         else:
             results[origin] = _row(origin, "clear", track=track)
     return results, sorted(retry)
@@ -145,25 +190,47 @@ def solve_matrix(geometry, snapshots, start, prefs, cancel_event=None, progress=
             results.update(found)
             retry.extend(again)
     for origin in retry:
-        results[origin] = _row(origin, "unknown", "limit", "Дополнительная проверка не подтвердила связь")
+        results[origin] = _row(origin, "unknown", "limit", "Повторная проверка не дала результата")
     return _select([results[i] for i in range(240)], prefs)
+
+
+def _height_ranges(heights):
+    """Compress contiguous sampled heights only. Never bridge a failed or missing level."""
+    spans = []
+    for height in sorted(heights):
+        if spans and spans[-1][1] + 250 == height:
+            spans[-1][1] = height
+        else:
+            spans.append([height, height])
+    return ", ".join(str(a) if a == b else f"{a}–{b}" for a, b in spans)
 
 
 def matrix_summary(rows, prefs):
     counts = Counter(r["status"] for r in rows)
-    lines = [f"🧭 12 секторов × 20 высот входа • {prefs.speed} км/ч",
-             f"Без сигналов {counts['clear']}  •  со средним {counts['yellow']}",
-             f"Разрыв {counts['blocked']}  •  нет оценки {counts['unknown']}"]
+    total = counts["clear"] + counts["yellow"]
+    lines = [f"До центра — {total} из {len(rows)} вариантов при {prefs.speed} км/ч",
+             f"Без срабатываний — {counts['clear']} · с жёлтыми участками — {counts['yellow']}",
+             f"Путь не найден — {counts['blocked']} · нет оценки — {counts['unknown']}"]
     if counts["unknown"] == len(rows) and len({r["reason"] for r in rows}) == 1:
-        lines.append(rows[0]["reason"])
-    elif prefs.start or prefs.sector:
-        focus = next(r for r in rows if r["focus"])
-        text = f"Выбрано • № {focus['sector']:02} • вход {focus['height']} м • {LABEL[focus['status']]}"
-        if focus["reason"]:
-            text += " • " + focus["reason"]
-        if focus["km"] is not None:
-            text += f" • {focus['km']+10}–{focus['km']} км"
-        lines.append(text)
+        return "\n".join([*lines, rows[0]["reason"]])
+    hits = {}
+    for r in rows:
+        if r["track"] is not None:
+            hits.setdefault(r["sector"], []).append(r["height"])
+    if hits:
+        lines.append("\nПуть до центра · высоты входа с шагом 250 м")
+        for sector, heights in hits.items():
+            lines.append(f"№{sector:02} · {(sector-1)*30:03}° — {_height_ranges(heights)} м")
+    blocked = Counter(r["code"] for r in rows if r["status"] == "blocked" and r["code"])
+    if blocked:
+        code, n = blocked.most_common(1)[0]
+        lines.append(f"\nПричина остановки в {n} из {counts['blocked']} случаев — {CAUSES[code]}")
+    focus = next((r for r in rows if r["focus"]), None)
+    if focus:
+        lines.append(f"\n№{focus['sector']:02} · {(focus['sector']-1)*30:03}° · вход {focus['height']} м")
+        lines.append(LABEL[focus["status"]])
+        if info := detail(focus, prefs):
+            lines.append(info)
     return "\n".join(lines)
 
 
@@ -173,7 +240,7 @@ def matrix_csv(rows, start, prefs):
     writer.writerow(["start_utc", "speed_kmh", "sector", "axis_deg", "start_agl_m", "status", "code",
                      "reason", "interval_outer_km", "interval_inner_km", "selected", "focus",
                      "finish_agl_m", "min_agl_m", "max_agl_m", "duration_s", "arrival_utc",
-                     "yellow_segments", "yellow_s", "sectors"])
+                     "yellow_segments", "yellow_s", "sectors", "interval_code", "detail"])
     for r in rows:
         tr, km = r["track"], r["km"]
         info = [""] * 8
@@ -184,5 +251,6 @@ def matrix_csv(rows, start, prefs):
                     " → ".join(f"{k:02}" for k in s[np.r_[True, np.diff(s) != 0]])]
         writer.writerow([start.isoformat(), prefs.speed, r["sector"], (r["sector"]-1)*30, r["height"],
                          LABEL[r["status"]], r["code"], r["reason"], "" if km is None else km+10,
-                         "" if km is None else km, int(r["selected"]), int(r["focus"]), *info])
+                         "" if km is None else km, int(r["selected"]), int(r["focus"]), *info,
+                         interval_code(r), detail(r, prefs)])
     return stream.getvalue().encode("utf-8-sig")

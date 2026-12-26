@@ -66,7 +66,7 @@ def make_result(point, lead, prefs, progress, cancel):
     cube, rows, _, _, run, valid, name, _ = calculate_approach(
         point["lat"], point["lon"], lead, point["label"], prefs, progress, cancel_event=cancel)
     progress({"message": "Формирую карту и разрезы…"})
-    data = mobile_data(cube, rows, **point)
+    data = mobile_data(cube, rows, prefs=prefs, **point)
     data.update(name=name, run=run.isoformat(), valid=valid.isoformat(), lead=lead, prefs=asdict(prefs))
     return gzip.compress(json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode(), 4)
 

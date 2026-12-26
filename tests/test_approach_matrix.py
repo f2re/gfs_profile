@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from approach_matrix import _pass, matrix_csv, matrix_summary, solve_matrix, unavailable
+from approach_matrix import _height_ranges, _pass, matrix_csv, matrix_summary, solve_matrix, unavailable
 from approach_sectors import sector_geometry
 from approach_settings import Settings
 from approach_time import BITS, Layer, _check, _frame, _verify
@@ -50,10 +50,30 @@ class MatrixTests(unittest.TestCase):
         self.assertEqual([(rows[h-1]["status"], rows[h-1]["code"]) for h in (8, 10, 3)],
                          [("blocked", "icing"), ("unknown", "missing"), ("yellow", "temp")])
         self.assertEqual(rows[7]["km"], 40)
+        self.assertEqual(rows[2]["first_code"], "temp")
         rows = self.solve(finish=1000, climb=0, descent=0)
         self.assertEqual(rows[0]["code"], "vertical")
         self.assertEqual(rows[19]["code"], "finish")
         self.assertEqual(rows[3]["status"], "clear")
+
+    def test_summary_never_bridges_a_missing_height(self):
+        self.assertEqual(_height_ranges([250, 500, 1000, 1500, 1750]), "250–500, 1000, 1500–1750")
+
+    def test_interval_is_local_and_preserves_whole_path_causes(self):
+        rows = unavailable(self.prefs, "Не хватает данных GFS")
+        rows[222].update(status="blocked", code="cross", reason="боковой ветер, болтанка", km=0)
+        summary = matrix_summary(rows, self.prefs)
+        self.assertIn("№12 · 330° · вход 750 м", summary)
+        self.assertIn("10–0 км от центра · Боковой ветер > 7 м/с", summary)
+        self.assertIn("Путь не найден — 1 · нет оценки — 239", summary)
+        rows[0].update(status="yellow", code="head", reason="встречный ветер, боковой ветер",
+                       first_code="cross", km=30)
+        table = list(csv.DictReader(StringIO(matrix_csv(rows, START, self.prefs).decode("utf-8-sig")),
+                                    delimiter=";"))
+        self.assertEqual((table[0]["code"], table[0]["interval_code"]), ("head", "cross"))
+        self.assertIn("40–30 км от центра · Боковой ветер 4…7 м/с", table[0]["detail"])
+        self.assertEqual(table[1]["detail"], "Не хватает данных GFS")
+        self.assertEqual(table[222]["interval_inner_km"], "0")
 
     def test_unknown_time_never_becomes_a_weather_barrier(self):
         rows = unavailable(self.prefs, "Нет прогноза")

@@ -382,14 +382,14 @@ def _single(lat, lon, az, lookup, fields, times, start, prefs, cancel_event):
             if not len(layer.angle):
                 reason = ("Есть пробелы в данных или времени." if uncertain
                           else "Проверьте пороги и ограничения высоты.")
-                return None, f"Цепочка не найдена при переходе к {(ring-1)*10} км. {reason}"
+                return None, f"Расчёт остановился на участке {ring*10}–{(ring-1)*10} км от центра. {reason}"
             layers.append(layer)
         track = _trace(layers, az[:, 0], lat, lon, lookup, fields, times, start, prefs)
         first = _verify(track, lookup, fields, times, prefs, corrections)
         if first is None:
             return track, ""
         del layers[first+1:]
-    return None, "Промежуточные проверки не подтвердили цепочку. Линия не построена."
+    return None, "Нет оценки. Повторная проверка не дала результата."
 
 
 def timed_product(geometry, profiles, run_dt, lead, prefs, progress, cancel_event, *, matrix=False):

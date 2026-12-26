@@ -8,8 +8,8 @@ const ink='#12374d', tau=Math.PI*2;
 const platform=location.pathname.split('/').pop();
 const bridge=platform==='telegram'?window.Telegram?.WebApp:window.WebApp;
 const statusKey={
- clear:['Без сигналов','#246785','✓'],yellow:['Средний сигнал','#EEC05A','≈'],
- blocked:['Разрыв по сетке','#864166','×'],unknown:['Нет оценки','#94a6b8','?']
+ clear:['До центра без срабатываний','#246785','✓'],yellow:['До центра с жёлтыми участками','#EEC05A','≈'],
+ blocked:['Путь не найден','#864166','×'],unknown:['Нет оценки','#94a6b8','?']
 };
 const layers={
  ranks:[['Н/П','#E9EFF3'],['Без сигн.','#D5787B'],['Пропуск','#8A9CAF'],['Средний','#F0C259'],['Сильный','#087F70']],
@@ -183,8 +183,7 @@ function select(r){
  const [name,color]=statusKey[r.status];
  el('summary').style.borderColor=color;
  text('status',name+'  ·  № '+num(r.sector-1)+' / '+r.height+' м');
- const where=r.km===null?'':(r.status==='yellow'?'Первый участок ':'Участок ')+(r.km+10)+'–'+r.km+' км';
- text('why',[r.reason,where].filter(Boolean).join(' · '));
+ text('why',[r.detail,r.reason.includes(', ')?'Все причины — '+r.reason:''].filter(Boolean).join(' · '));
  el('profile').hidden=!t;el('gap').hidden=!!t;
  if(t){
   const j=t.km.length-1;
@@ -208,7 +207,7 @@ function makeMatrix(){
    const r=row(s,m),b=document.createElement('button'),[title,color,mark]=statusKey[r.status];
    b.textContent=mark;b.style.backgroundColor=color;b.style.color=['yellow','unknown'].includes(r.status)?ink:'white';
    b.dataset.key=s+'-'+m;
-   b.setAttribute('aria-label','Сектор '+s+' · '+m+' м · '+title+' '+r.reason);
+   b.setAttribute('aria-label','Сектор '+s+' · '+m+' м · '+title+' '+r.detail);
    b.onclick=()=>{select(r);show(t?'cut':'map');window.scrollTo(0,0)};box.append(b);
   }
  }

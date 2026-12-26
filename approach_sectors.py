@@ -17,7 +17,7 @@ from gfs_core import GfsProfileError
 COLUMN = ("cb", "showers", "thunder", "severe")
 LABELS = tuple(value[0] for value in LIMITS.values()) + tuple(HAZARDS.values())
 _BITS = {label: 1 << i for i, label in enumerate(LABELS)}
-PATH_NAMES = ("разрыв", "с жёлтым", "только красный", "нет оценки")
+PATH_NAMES = ("путь не найден", "до центра с жёлтыми участками", "до центра без срабатываний", "нет оценки")
 
 
 @dataclass

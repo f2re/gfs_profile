@@ -35,19 +35,21 @@ class MatrixRenderTests(unittest.TestCase):
 
     def test_ascending_heights_draw_top_down_and_balance_uses_all_levels(self):
         rows = _rows()
-        rows[19].update(status="clear", code="")
+        rows[19].update(status="clear", code="", km=None)
         with patch("approach_matrix_render._png", side_effect=lambda fig: fig):
             fig = _matrix(rows, *self.args)
         texts = [a.get_text() for a in fig.texts]
-        self.assertIn("Без сигналов  1", texts)
-        self.assertIn("Средний сигнал  1", texts)
-        self.assertIn("Разрыв  218", texts)
+        self.assertIn("Без срабатываний  1", texts)
+        self.assertIn("С жёлтыми участками  1", texts)
+        self.assertIn("Путь не найден  218", texts)
         self.assertIn("Нет оценки  20", texts)
         self.assertIn("Боковой ветер", texts)
         self.assertNotIn("Набор / снижение", texts)
         y = {a.get_text(): a.get_position()[1] for a in fig.texts}
         self.assertEqual(y["✓"], y["5000"])
-        self.assertEqual(y["1500"], max(a.get_position()[1] for a in fig.texts if a.get_text() == "Б"))
+        self.assertGreater(max(a.get_position()[1] for a in fig.texts if a.get_text() == "Бок"), y["1500"])
+        self.assertEqual(texts.count("10–0"), 219)
+        self.assertNotIn("Разрыв", " ".join(texts))
         self.assertGreater(y["5000"], y["250"])
 
     def test_comparison_preserves_time_rollover_sector_change_and_weather_gaps(self):
@@ -57,7 +59,9 @@ class MatrixRenderTests(unittest.TestCase):
         texts = [a.get_text() for a in fig.texts]
         self.assertIn("23:55–00:05 (+1)", texts)
         self.assertIn("Участок 10–0 км от центра", texts)
-        self.assertIn("Удаление неизвестно", texts)
+        self.assertIn("Не хватает данных", texts)
+        self.assertIn("Первый жёлтый участок 10–0 км · Боковой ветер 4…7 м/с", texts)
+        self.assertEqual(texts.count("Участок 10–0 км от центра"), 10)
         self.assertIn("Обледенение", texts)
         self.assertEqual(texts.count("12"), 2)
         self.assertEqual(texts.count("01"), 2)
@@ -76,11 +80,11 @@ class MatrixRenderTests(unittest.TestCase):
         with patch("approach_matrix_render._png", side_effect=lambda fig: fig):
             fig = _comparison(rows, *self.args)
         self.assertFalse(fig.axes)
-        self.assertTrue(any("нет подтверждённых" in t.get_text() for t in fig.texts))
+        self.assertTrue(any("разрезов нет" in t.get_text() for t in fig.texts))
 
     def test_png_pair_all_four_status_colors_and_wide_location(self):
         rows = _rows()
-        rows[0].update(status="clear", code="")
+        rows[0].update(status="clear", code="", km=None)
         matrix, comparison = render_matrix(rows, "Длинное название населённого пункта" * 2, *self.args[1:])
         for png in (matrix, comparison):
             with Image.open(BytesIO(png)) as im:

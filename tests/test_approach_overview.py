@@ -40,7 +40,7 @@ class OverviewTests(unittest.TestCase):
         labels = [t.get_text() for t in ax.texts]
         self.assertIn("01 · 000°\n1500 м", labels)
         self.assertIn("12 · 330°\n3000 м", labels)
-        self.assertEqual(labels.count("Л"), 10)
+        self.assertEqual(labels.count("Лёд"), 10)
         self.assertEqual(labels.count("?"), 1)
 
     def test_png_uses_selected_rows_only_without_external_tiles(self):

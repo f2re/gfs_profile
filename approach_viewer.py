@@ -84,8 +84,10 @@ def _track(track):
     return result
 
 
-def _time_rows(rows):
+def _time_rows(rows, prefs=None):
+    from approach_matrix import LABEL, detail
     return [dict(sector=int(r["sector"]), height=int(r["height"]), status=r["status"],
+                 label=LABEL[r["status"]], detail=detail(r, prefs),
                  code=r["code"], reason=r["reason"], selected=bool(r["selected"]),
                  focus=bool(r["focus"]), km=None if r["km"] is None else int(r["km"]),
                  track=_track(r["track"])) for r in rows]
@@ -94,7 +96,7 @@ def _time_rows(rows):
 SECTION_JS = Path(__file__).with_name("static")/"approach_section.js"
 
 
-def mobile_data(cube, rows, lat, lon, label):
+def mobile_data(cube, rows, lat, lon, label, *, prefs=None):
     """Compact timed sections and instantaneous map layers. No desktop PNG or CSV work."""
     from gfs_core import snap_to_gfs_grid
     radius = int(cube.radii[-1])
@@ -103,13 +105,13 @@ def mobile_data(cube, rows, lat, lon, label):
     return dict(point=dict(lat=lat, lon=lon, label=label), grid=snap_to_gfs_grid(lat, lon),
                 radius=radius, n=cube.ranks.shape[1], edges=cube.edges.tolist(),
                 heights=cube.heights.tolist(), palette=PALETTE, background=image, layers=layers,
-                rows=_time_rows(rows), ranks=_pack(cube.ranks), partial=_pack(cube.incomplete),
+                rows=_time_rows(rows, prefs), ranks=_pack(cube.ranks), partial=_pack(cube.incomplete),
                 column=_pack(cube.column_warn), ceiling=_pack(wx["ceiling_m"][..., 0], "<f4"),
                 icing=_pack(np.where(np.isfinite(wx["icing"]), wx["icing"], 255)),
                 cloud=_pack(np.where(np.isfinite(wx["cloud_pct"]), np.rint(wx["cloud_pct"]), 255)))
 
 
-def viewer_html(cube, lat, lon, name, subtitle, *, settings="", time_png=b"", timing="", rows=None) -> bytes:
+def viewer_html(cube, lat, lon, name, subtitle, *, settings="", time_png=b"", timing="", rows=None, prefs=None) -> bytes:
     """No external URLs, remote scripts, model requests or browser storage."""
     radius = int(cube.radii[-1])
     image, layers = _background(lat, lon, radius)
@@ -126,7 +128,7 @@ def viewer_html(cube, lat, lon, name, subtitle, *, settings="", time_png=b"", ti
         v=_meteorology(cube.v), temp=_meteorology(cube.temp_c), weather=_weather(cube),
     )
     if rows:
-        data["rows"] = _time_rows(rows)
+        data["rows"] = _time_rows(rows, prefs)
         data["timing"] = timing
     # HTML parses script end tags even inside a JS string. Treat all labels as plain text.
     payload = json.dumps(data, allow_nan=False, separators=(",", ":")).replace("<", r"\u003c")
@@ -135,7 +137,7 @@ def viewer_html(cube, lat, lon, name, subtitle, *, settings="", time_png=b"", ti
         panel = _TIME_PANEL
     elif time_png:
         panel = ('<details><summary>По времени · открыть карту и вертикальный разрез</summary>'
-                 f'<p>{escape(timing)}</p><img alt="Связность с изменением высоты" '
+                 f'<p>{escape(timing)}</p><img alt="Путь до центра с изменением высоты" '
                  f'src="data:image/png;base64,{b64encode(time_png).decode("ascii")}"></details>')
     elif timing:
         panel = f'<p class="note">{escape(timing)}</p>'
@@ -209,7 +211,7 @@ nav{display:grid;grid-template-columns:repeat(2,1fr)}nav button{padding:4px}sect
 <div id="link">
 <div class="row"><b id="connection"></b><label><input type="checkbox" id="trace"><span>Показать линию</span></label></div>
 <p class="hint" id="levels"></p>
-<p class="hint">Сплошная линия соединяет ячейки без сильного сигнала от края сектора до центра на одной высоте над землёй. Пунктир показывает выбранный разрез. Это проверка по сетке, без учёта манёвренности и изменения погоды во времени. Для навигации не предназначена.</p>
+<p class="hint">Сплошная линия — путь до центра на одной высоте в момент старта. Пунктир — выбранный разрез.</p>
 </div>
 </article>
 <article>
@@ -252,7 +254,7 @@ el('place').textContent='Направления подлёта · '+data.title;
 el('centre').textContent='Центр '+fmt(data.lat,4)+'°, '+fmt(data.lon,4)+'° · '+radius+' км · шаг 10 км';
 el('time').textContent=data.subtitle;
 const guide='Нажмите на карту, чтобы выбрать азимут и удаление. Окружности через '+step+' км. Штриховка обозначает Cb, ливни, грозы или ОЯП в столбе. Точки отмечают неполные данные.';
-el('source').textContent='Внизу учтены ветер на 10 м, температура на 2 м и явления в столбе. Разрешение модели ограничивает детализацию. Цвет не определяет допуск к полёту. NOAA/NCEP GFS'+(data.layers?' · Natural Earth':' · Схема без географического фона');
+el('source').textContent='Внизу учтены ветер на 10 м, температура на 2 м и явления в столбе. NOAA/NCEP GFS'+(data.layers?' · Natural Earth':' · Схема без географического фона');
 if(data.settings){
  const row=document.createElement('p');row.textContent='Настройки расчёта · '+data.settings;
  el('source').append(row)
@@ -479,9 +481,9 @@ function show(){
  level.value=h;dist.value=d;angle.value=sub;
  const path=data.paths[sector][h];
  trace.disabled=path!==1&&path!==2;
- el('connection').textContent=h===0?'Поверхность · связь не оценивается':
-   ['Разрыв по сетке до центра','До центра · с жёлтыми ячейками','До центра · только красные','Данных для оценки недостаточно'][path];
- const levels=el('levels');levels.replaceChildren('Связные уровни, м');
+ el('connection').textContent=h===0?'На 10 м показана только погода у земли':
+   ['На этой высоте путь до центра не найден','До центра · с жёлтыми ячейками','До центра без срабатываний','Данных для оценки недостаточно'][path];
+ const levels=el('levels');levels.replaceChildren('Путь до центра на высотах, м');
  heights.forEach((z,k)=>{
   const status=data.paths[sector][k];
   if(!k||![1,2].includes(status))return;
@@ -491,7 +493,7 @@ function show(){
   button.style.borderBottomColor=pal[status===2?1:3];
   button.onclick=()=>{h=k;trace.checked=true;show()};levels.append(button)
  });
- if(!levels.children.length)levels.textContent='На доступных уровнях связь по сетке не установлена.';
+ if(!levels.children.length)levels.textContent='Нет высот с рассчитанным путём до центра.';
  plan();section();
  [...el('dirs').children].forEach((b,i)=>{
   b.setAttribute('aria-pressed',sector===i);
@@ -605,7 +607,7 @@ _TIME_CSS = r"""
 
 _TIME_PANEL = """
 <div id="timed">
-<div class="row"><h2>Связность с учётом времени</h2><a href="#still">К срезу на старте ↓</a></div>
+<div class="row"><h2>Путь до центра с учётом времени</h2><a href="#still">К срезу на старте ↓</a></div>
 <div class="time-grid">
 <article>
 <div class="row"><b>Начальная высота, м</b><small>№ сектора · азимут</small></div>
@@ -622,7 +624,7 @@ _TIME_PANEL = """
 </div>
 <div id="time-profile">
 <div class="row"><b>Разрез по времени · UTC</b><small>Высота над землёй, м</small></div>
-<canvas id="time-section" width="1200" height="510" aria-label="Модельная цепочка и погодные явления по времени"></canvas>
+<canvas id="time-section" width="1200" height="510" aria-label="Высота и погода по времени"></canvas>
 <div class="row"><label for="time-step" id="time-distance"></label><input type="range" min="0" id="time-step"></div>
 <p id="time-cursor"></p><p id="time-values" class="hint"></p>
 <section id="wx-key">
@@ -632,9 +634,8 @@ _TIME_PANEL = """
 <span><i class="base"></i>ВНГО до 5 км</span>
 <span><i class="gap"></i>Пропуски</span><span>× ВНГО неизвестна</span>
 </section>
-<p class="hint">По двум соседним срокам модели взята меньшая ВНГО. Штриховка означает сигнал хотя бы в одном сроке. Жёлтый отрезок линии означает средний сигнал.</p>
+<p class="hint">По двум соседним срокам модели взята меньшая ВНГО. Штриховка означает сигнал хотя бы в одном сроке. Жёлтый участок — значение в заданном диапазоне.</p>
 </div>
-<p class="hint">Проверка связности ячеек модели GFS. Линия не предназначена для навигации и не подтверждает возможность полёта.</p>
 </article>
 </div>
 <p class="hint" id="time-help"></p>
@@ -646,8 +647,8 @@ _TIME_PANEL = """
 _TIME_JS = r"""
 {
 const statuses={
- clear:['Без срабатываний','#246785'],yellow:['Средний сигнал','#EEC05A'],
- blocked:['Разрыв по сетке','#864166'],unknown:['Нет оценки','#A2AFBC']
+ clear:['До центра без срабатываний','#246785'],yellow:['До центра с жёлтыми участками','#EEC05A'],
+ blocked:['Путь не найден','#864166'],unknown:['Нет оценки','#A2AFBC']
 };
 const matrix=el('time-grid'),slider=el('time-step'),chart=el('time-section');
 const cells=new Map(), columns=[],levels=[];
@@ -657,8 +658,7 @@ const clock=(t,j,date=false)=>{
  const iso=new Date(t.start+t.elapsed[j]*1000).toISOString();
  return date?iso.slice(8,10)+'.'+iso.slice(5,7)+' '+iso.slice(11,19):iso.slice(11,16)
 };
-const interval=r=>r.km===null?'':(r.status==='yellow'?'Первый жёлтый участок':'Участок')+
-   ' · '+Math.min(radius,r.km+10)+' → '+r.km+' км от центра';
+const explanation=r=>[r.label,r.detail,r.reason.includes(', ')?'Все причины — '+r.reason:''].filter(Boolean).join(' · ');
 let active,t,cloud,flags,base,q;
 el('time-help').textContent=data.timing||'';
 for(const [name,color] of Object.values(statuses))swatch(el('time-key'),name,color);
@@ -674,7 +674,7 @@ for(let k=20;k>0;k--){
   if(!r){matrix.append(document.createElement('span'));continue}
   const b=document.createElement('button'),[status,color]=statuses[r.status];
   b.style.background=color;b.style.color=['clear','blocked'].includes(r.status)?'white':ink;
-  b.title=[label(r),status,r.reason,interval(r)].filter(Boolean).join(' · ');
+  b.title=label(r)+' · '+explanation(r);
   b.setAttribute('aria-label',b.title);b.setAttribute('aria-pressed','false');
   if(r.selected)b.textContent='●';
   b.onclick=()=>{select(r);if(matchMedia('(max-width:850px)').matches)el('time-card').scrollIntoView({block:'start'})};
@@ -690,8 +690,7 @@ function select(r){
  columns[r.sector-1].className=levels[r.height/250].className='active';
  const [status,color]=statuses[r.status],info=el('time-facts');
  el('time-heading').textContent=label(r);
- el('time-summary').textContent=[t?'Есть связь до центра · '+status.toLowerCase():status,
-   r.reason,interval(r)].filter(Boolean).join(' · ');
+ el('time-summary').textContent=explanation(r);
  el('time-summary').style.borderColor=color;
  el('time-profile').hidden=!t;info.replaceChildren();
  if(!t){
@@ -706,7 +705,7 @@ function select(r){
  metric(info,'Старт → центр · UTC',clock(t,0,true).replace(' ',' ')+' → '+clock(t,last,true).replace(' ',' '));
  metric(info,'Высота на старте → в центре',t.height[0]+' → '+t.height[last]+' м');
  metric(info,'Скорость · набор / снижение',t.speed+' км/ч · '+String(t.climb).replace('.',',')+' / '+String(t.descent).replace('.',',')+' м/с');
- metric(info,'Участки со средним сигналом',t.severity.slice(1).filter(Boolean).length+' из '+last);
+ metric(info,'Жёлтые участки',t.severity.slice(1).filter(Boolean).length+' из '+last);
  slider.max=last;slider.value=r.km===null?0:Math.max(0,t.km.indexOf(r.km));inspect()
 }
 @section_js@
