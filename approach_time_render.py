@@ -235,7 +235,7 @@ def render_time(cube, lat, lon, name, subtitle, track, *, note=""):
         _summary(fig, track, markers, times)
         _label(fig, .35, 9.64, "Разрез по времени прохождения", 16.5, bold=True)
         _label(fig, 12.4, 9.64, "Высота над землёй, м   ·   Время UTC", 11.5, SUB, align="right")
-        _label(fig, .35, 9.98, "Из двух соседних сроков берём меньшую ВНГО. Штриховка означает сигнал хотя бы в одном сроке.", 11.2, SUB)
+        _label(fig, .35, 9.98, "ВНГО показана для справки. Штриховка означает сигнал хотя бы в одном из двух соседних сроков.", 11.2, SUB)
         _cross_section(fig, track, markers, times)
         _legend(fig)
         _label(fig, .35, 16.49, note, 11.5, SUB, width=9.3)

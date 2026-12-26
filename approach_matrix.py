@@ -16,11 +16,10 @@ LABEL = {"clear": "До центра без срабатываний", "yellow":
          "blocked": "Путь не найден", "unknown": "Нет оценки"}
 CODES = {
     "head": ("Встр", "Встречный ветер"), "cross": ("Бок", "Боковой ветер"),
-    "temp": ("Т", "Низкая температура"), "ceiling": ("ВНГО", "Нижняя граница облаков"),
+    "temp": ("Т", "Низкая температура"),
     "icing": ("Лёд", "Обледенение"), "turbulence": ("Блт", "Болтанка"),
     "cb": ("Cb", "Кучево-дождевые облака"), "thunder": ("Г", "Гроза"),
     "severe": ("ОЯ", "Опасное явление"), "showers": ("Лв", "Ливень"),
-    "fog": ("Тм", "Туман"), "mist": ("Д", "Дымка"), "blizzard": ("М", "Метель"),
     "vertical": ("↕", "Набор / снижение"), "bounds": ("Выс", "Вне 250–5000 м"),
     "finish": ("Ц", "Высота в центре"), "missing": ("?", "Не хватает данных"),
     "limit": ("Нп", "Проверка не завершена"),
@@ -37,12 +36,10 @@ def cause_text(row, prefs=None):
     if row["status"] == "unknown":
         return row["reason"] or CODES.get(code, ("", ""))[1]
     name = CODES.get(code, ("", row["reason"]))[1]
-    if code == "ceiling":
-        name = "ВНГО в центре"
-    if prefs is None or code not in ("head", "cross", "ceiling", "temp"):
+    if prefs is None or code not in ("head", "cross", "temp"):
         return name
     low, high = getattr(prefs, code)
-    unit = {"ceiling": "м", "temp": "°C"}.get(code, "м/с")
+    unit = "°C" if code == "temp" else "м/с"
     if row["status"] == "yellow":
         limit = f"{low:g}…{high:g}"
     else:

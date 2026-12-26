@@ -634,7 +634,7 @@ _TIME_PANEL = """
 <span><i class="base"></i>ВНГО до 5 км</span>
 <span><i class="gap"></i>Пропуски</span><span>× ВНГО неизвестна</span>
 </section>
-<p class="hint">По двум соседним срокам модели взята меньшая ВНГО. Штриховка означает сигнал хотя бы в одном сроке. Жёлтый участок — значение в заданном диапазоне.</p>
+<p class="hint">ВНГО показана для справки. Линия облаков соответствует меньшей ВНГО из двух сроков. Штриховка означает сигнал хотя бы в одном сроке. Жёлтый участок — значение в заданном диапазоне.</p>
 </div>
 </article>
 </div>
@@ -741,7 +741,7 @@ function inspect(){
  el('time-distance').textContent=t.km[q]+' км до центра';
  el('time-cursor').textContent=clock(t,q,true)+' UTC · '+position+' · '+t.height[q]+' м';
  el('time-values').textContent='Облачность '+(cloud[i]===255?'—':cloud[i]+'%')+
-   ' · обледенение '+signal(f&3)+' · болтанка '+signal(f>>2)+' · ВНГО '+(b===Infinity?'нет потолка':measure(b,0,' м'));
+   ' · обледенение '+signal(f&3)+' · болтанка '+signal(f>>2)+' · ВНГО над землёй '+(b===Infinity?'нет потолка':measure(b,0,' м'));
  miniMap();crossTime(chart,t,cloud,flags,base,q,clock,num,ink)
 }
 slider.oninput=inspect;

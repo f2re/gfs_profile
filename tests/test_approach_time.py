@@ -73,14 +73,25 @@ class TimeTests(unittest.TestCase):
             col[4]["hazards"]["icing"] = None
         self.assertIsNone(self.solve()[0])
 
-    def test_ceiling_only_at_destination_and_column_hazards(self):
-        for col in self.future:
-            col[0]["ceiling_m"] = 90 if col[0]["grid_lat"] > 55.125 else 300
-        tr, _ = self.solve()
-        self.assertEqual(tr["severity"].tolist(), [0, 0, 0, 0, 0, 1])
-        for col in self.future:
-            col[0]["ceiling_m"] = 120
-        self.assertIsNone(self.solve()[0])
+    def test_surface_conditions_are_context_even_on_last_segment_at_2000m(self):
+        for ceiling, flag in ((277, None), (120, None), (None, None),
+                              (550, "fog"), (550, "mist"), (550, "blizzard")):
+            with self.subTest(ceiling=ceiling, flag=flag):
+                for col in self.future:
+                    col[0]["ceiling_m"] = ceiling
+                    for key in ("fog", "mist", "blizzard"):
+                        col[0]["hazards"][key] = key == flag
+                tr, _ = self.solve(start=2000, finish=2000, climb=0, descent=0)
+                self.assertEqual(tr["height"].tolist(), [2000]*6)
+                self.assertEqual(tr["severity"].tolist(), [0]*6)
+                if ceiling is None:
+                    self.assertTrue(np.isnan(tr["ceiling_m"][-1]))
+                else:
+                    self.assertEqual(tr["ceiling_m"][-1], ceiling)
+                if flag:
+                    self.assertEqual(tr[flag][-1], 1)
+
+    def test_column_hazards_still_apply_and_ground_only_has_no_track(self):
         for col in self.future:
             col[0]["hazards"]["cb"] = True
         self.assertIsNone(self.solve(disabled=("ceiling",))[0])
@@ -117,7 +128,7 @@ class TimeTests(unittest.TestCase):
         calls = []
         def verify(*args):
             risk = _check(*args)
-            if len(args) == 11:
+            if args[2].shape[1] >= 513:
                 calls.append(args[2].shape[1])
                 if len(calls) == 1:
                     risk[0] = 3

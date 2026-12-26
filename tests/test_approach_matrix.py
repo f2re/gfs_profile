@@ -56,6 +56,21 @@ class MatrixTests(unittest.TestCase):
         self.assertEqual(rows[19]["code"], "finish")
         self.assertEqual(rows[3]["status"], "clear")
 
+    def test_ground_diagnostics_cannot_change_any_of_the_240_starts(self):
+        for col in self.p:
+            col[0]["ceiling_m"] = 80
+            col[0]["hazards"]["fog"] = True
+        rows = self.solve()
+        self.assertEqual(len(rows), 240)
+        self.assertTrue(all(r["status"] == "clear" and not r["code"] for r in rows))
+        self.assertTrue(all(r["track"]["fog"][-1] == 1 for r in rows))
+        self.assertTrue(all(r["track"]["ceiling_m"][-1] == 80 for r in rows))
+        self.assertFalse({"fog", "mist", "blizzard", "ceiling"}.intersection(BITS))
+        for col in self.p:
+            col[8]["hazards"]["icing"] = True
+        result = self.solve(start=2000, finish=2000)
+        self.assertEqual((result[7]["status"], result[7]["code"]), ("blocked", "icing"))
+
     def test_summary_never_bridges_a_missing_height(self):
         self.assertEqual(_height_ranges([250, 500, 1000, 1500, 1750]), "250–500, 1000, 1500–1750")
 
@@ -93,7 +108,7 @@ class MatrixTests(unittest.TestCase):
         masks = np.zeros(1, np.uint32)
         status = _check(fields, np.array([0, 3600]), np.zeros((1, 17), int), np.zeros((1, 17)),
                         np.array([0]), np.array([100]), np.array([4]), np.array([4]), self.prefs,
-                        False, causes=masks)
+                        causes=masks)
         self.assertEqual((status[0], masks[0]), (3, BITS["icing"]))
 
     def test_pruned_yellow_requires_an_unrestricted_search(self):

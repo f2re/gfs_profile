@@ -276,7 +276,7 @@ function inspect(){
  const i=q*20+t.height[q]/250-1,b=base.getFloat32(q*4,true),f=flags[i];
  const yn=v=>['Нет','Есть'][v]||'Нет данных';
  const values=[['Высота',t.height[q]+' м'],['Азимут',t.km[q]?t.azimuth[q].toFixed(1)+'°':'—'],
-  ['Облачность',cloud[i]===255?'Нет данных':cloud[i]+' %'],['ВНГО',b===Infinity?'Нет потолка':Number.isNaN(b)?'Нет данных':Math.round(b)+' м'],
+  ['Облачность',cloud[i]===255?'Нет данных':cloud[i]+' %'],['ВНГО над землёй',b===Infinity?'Нет потолка':Number.isNaN(b)?'Нет данных':Math.round(b)+' м'],
   ['Обледенение',yn(f&3)],['Болтанка',yn(f>>2)]];
  const box=el('metrics');box.replaceChildren();
  for(const [label,value] of values){

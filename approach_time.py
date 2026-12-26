@@ -12,13 +12,12 @@ import numpy as np
 from approach_data import HEIGHTS, fetch_approach
 from approach_product import GEOD, classify, wind_components_array
 from approach_sectors import COLUMN, subdivisions, weather_fields
-from approach_settings import HAZARDS
+from approach_settings import HAZARDS, SURFACE_ONLY
 from gfs_core import GfsProfileError, GfsRun, canonical_leads
 
 # One representative per node and ETA bucket. All checks use the actual ETA.
 BUCKET_SECONDS = 180
 FRACTIONS = np.linspace(0., 1., 17)
-SURFACE = ("ceiling", "fog", "mist", "blizzard")
 VERIFY = np.linspace(0., 1., 513)
 LEVELS = np.array(HEIGHTS[1:])
 
@@ -38,8 +37,8 @@ def forecast_window(lead, radius, speed):
     return result
 
 
-CAUSES = {**HAZARDS, "cross": "боковой ветер", "head": "встречный ветер",
-          "temp": "низкая температура", "ceiling": "ВНГО", "vertical": "набор или снижение",
+CAUSES = {**{k: v for k, v in HAZARDS.items() if k not in SURFACE_ONLY}, "cross": "боковой ветер", "head": "встречный ветер",
+          "temp": "низкая температура", "vertical": "набор или снижение",
           "bounds": "выход за 250–5000 м", "finish": "высота в центре",
           "missing": "неполные данные", "limit": "не подтверждено проверкой"}
 BITS = {key: 1 << i for i, key in enumerate(CAUSES)}
@@ -63,9 +62,10 @@ def _status(values, hazards, prefs):
 
 def _frame(columns, prefs):
     """Discrete hazards and temperature at one valid time, on the 20 levels."""
-    no_wind = replace(prefs, disabled=tuple(set(prefs.disabled) | {"head", "cross"}))
-    surface = replace(prefs, disabled=tuple(set(prefs.disabled) | (set(HAZARDS) - set(SURFACE))
-                                            | {"head", "cross", "temp"}))
+    # Wind is projected on each edge. The surface stays in weather_fields for
+    # display and export, never in the severity of a 250–5000 m segment.
+    aloft = prefs.aloft()
+    no_wind = replace(aloft, disabled=tuple(set(aloft.disabled) | {"head", "cross"}))
     shape = (len(columns), len(HEIGHTS))
     fields = weather_fields(columns, shape)
     fields["u"] = np.array([[r["u"] for r in col] for col in columns], float)
@@ -75,10 +75,9 @@ def _frame(columns, prefs):
     fields["cause"] = np.zeros(shape, np.uint32)
     for n, col in enumerate(columns):
         base = col[0]
-        fields["risk"][n, 0], fields["cause"][n, 0] = _status({"ceiling": base["ceiling_m"]}, base["hazards"], surface)
         for h, row in enumerate(col[1:], 1):
             flags = {**row["hazards"], **{k: base["hazards"].get(k) for k in COLUMN}}
-            fields["risk"][n, h], fields["cause"][n, h] = _status({"temp": row["temp_c"], "ceiling": np.inf}, flags, no_wind)
+            fields["risk"][n, h], fields["cause"][n, h] = _status({"temp": row["temp_c"]}, flags, no_wind)
     return fields
 
 
@@ -113,7 +112,7 @@ def _samples(x0, y0, x1, y1, lookup, fractions):
     return distance, ids, back + 180.
 
 
-def _check(fields, times, nodes, bearing, start, duration, h0, h1, prefs, final, fractions=FRACTIONS, *, causes=None):
+def _check(fields, times, nodes, bearing, start, duration, h0, h1, prefs, fractions=FRACTIONS, *, causes=None):
     """Sample the sloping segment in absolute height, then convert back to AGL."""
     terrain = fields["terrain_m"][0, :, 0]
     z0 = terrain[nodes[:, 0]] + h0*250
@@ -152,15 +151,6 @@ def _check(fields, times, nodes, bearing, start, duration, h0, h1, prefs, final,
         masks = np.zeros(len(keep), np.uint32)
         for values, bits in zip(risks, corners(fields["cause"])):
             masks |= np.bitwise_or.reduce(np.where(values == risk[:, None], bits, 0), axis=1)
-    at_center = np.broadcast_to(final, duration.shape)[keep]
-    if np.any(at_center):
-        for idx in (t0, t1):
-            surface = fields["risk"][idx[:, -1], n[:, -1], 0]
-            if causes is not None:
-                mask = fields["cause"][idx[:, -1], n[:, -1], 0]
-                masks[at_center & (surface > risk)] = 0
-                masks |= np.where(at_center & (surface >= risk), mask, 0).astype(np.uint32)
-            risk = np.maximum(risk, np.where(at_center, surface, 0))
     wind = wind_components_array(sample("u"), sample("v"), bearing[keep])
     for key, values in zip(("head", "cross"), wind):
         if key in prefs.disabled:
@@ -221,7 +211,7 @@ def _advance(layer, ring, edges, fields, times, prefs, corrections, *, report=No
     def check(index, causes=None):
         key = (src[index], shift[index]+1)
         return _check(fields, times, edges[1][key], edges[2][key], layer.eta[parent[index]],
-                      duration[index], layer.level[parent[index]], h[index], prefs, ring == 1, **({} if causes is None else {"causes": causes}))
+                      duration[index], layer.level[parent[index]], h[index], prefs, **({} if causes is None else {"causes": causes}))
     severity = np.empty(len(indices), np.uint8)
     for i in range(0, len(indices), 4096):
         severity[i:i+4096] = check(indices[i:i+4096])
@@ -324,7 +314,7 @@ def _verify(track, lookup, fields, times, prefs, corrections, *, causes=None):
                                      extra, np.ones(len(nodes))])
         _, nodes, bearing = _samples(x[:-1], y[:-1], x[1:], y[1:], lookup, fractions)
     status = _check(fields, times, nodes, bearing, eta[:-1], np.diff(eta), h[:-1], h[1:],
-                    prefs, track["km"][1:] == 0, fractions, **({} if causes is None else {"causes": causes}))
+                    prefs, fractions, **({} if causes is None else {"causes": causes}))
     issues = np.flatnonzero(status > track["severity"][1:])
     for i in issues:
         key = (a[i], a[i+1], h[i], h[i+1], eta[i])
