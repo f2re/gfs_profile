@@ -128,6 +128,20 @@ class TimeTests(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertTrue(all(n >= 513 for n in calls))
 
+    def test_final_lead_delivers_static_maps_instead_of_empty_matrix(self):
+        from approach_product import build_approach
+        with patch("approach_product.operator_settings", return_value=replace(self.prefs, timed=True)), \
+                patch("approach_data.fetch_approach", return_value=(START, self.profiles)), \
+                patch("approach_render.render_approach", return_value=(b"map", b"sections")), \
+                patch("approach_viewer.viewer_html", return_value=b"html"), \
+                patch("approach_matrix_render.render_matrix") as render:
+            result = build_approach(55, 37, 384, "Москва", "max", "42")
+        render.assert_not_called()
+        self.assertIn("После +384", result.summary)
+        self.assertEqual((result.map_png, result.sections_png), (b"map", b"sections"))
+        self.assertTrue(result.csv_bytes and result.bundle)
+        self.assertFalse(result.matrix_png or result.matrix_csv)
+
     def test_missing_forecast_and_cancel_do_not_create_frozen_line(self):
         with patch("approach_time.fetch_approach", side_effect=GfsProfileError("no")) as get:
             args = self.geometry, self.profiles, START

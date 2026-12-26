@@ -330,6 +330,11 @@ def build_approach(lat, lon, lead, name, platform, user_id, progress=None, run=N
         prefs = replace(prefs, timed=True)
     cube, rows, track, timing, run_dt, valid, name, subtitle = calculate_approach(
         lat, lon, lead, name, prefs, progress, run, cancel_event)
+    # Keep the Mini App's fixed matrix schema. Chat can show the valid start
+    # slice instead of rendering 240 identical "unknown" cells.
+    if rows and all(r["code"] == "missing" and r["km"] is None for r in rows):
+        timing = "⏱ " + rows[0]["reason"]
+        rows = None
     matrix_png = comparison_png = overview_png = matrix_data = time_png = b""
     attachments = {}
     if progress:
