@@ -18,8 +18,8 @@ def _extract_location(message: dict[str, Any]) -> Location | None:
         if not isinstance(attachment, dict) or attachment.get("type") != "location":
             continue
         payload = attachment.get("payload") if isinstance(attachment.get("payload"), dict) else {}
-        lat = payload.get("latitude", payload.get("lat"))
-        lon = payload.get("longitude", payload.get("lon"))
+        lat = attachment.get("latitude", payload.get("latitude", payload.get("lat")))
+        lon = attachment.get("longitude", payload.get("longitude", payload.get("lon")))
         if lat is not None and lon is not None:
             return Location(float(lat), float(lon))
     location = body.get("location") if isinstance(body.get("location"), dict) else None
@@ -88,7 +88,12 @@ def normalize_max_update(update: dict[str, Any]) -> NormalizedEvent | None:
         user = update.get("user") if isinstance(update.get("user"), dict) else {}
         message = update.get("message") if isinstance(update.get("message"), dict) else {}
         sender = message.get("sender") if isinstance(message.get("sender"), dict) else {}
-        user_id = str(user.get("user_id") or callback.get("user_id") or sender.get("user_id") or "")
+        # The sender of the original message is usually the bot itself.
+        actor = callback.get("user") if isinstance(callback.get("user"), dict) else {}
+        user_id = str(actor.get("user_id") or user.get("user_id") or callback.get("user_id")
+                      or (sender.get("user_id") if not sender.get("is_bot") else None) or "")
+        if not user_id:
+            return None
         callback_id = callback.get("callback_id")
         payload = callback.get("payload") if callback.get("payload") is not None else callback.get("data")
         body = message.get("body") if isinstance(message.get("body"), dict) else {}

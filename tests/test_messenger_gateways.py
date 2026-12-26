@@ -174,6 +174,23 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(event.event_type, "LOCATION")
         self.assertEqual(event.location, Location(55.7, 37.6))
 
+    def test_max_native_geo_and_callback_share_the_operator_identity(self):
+        geo = normalize_max_update({
+            "update_type": "message_created",
+            "message": {"sender": {"user_id": 42}, "body": {"attachments": [
+                {"type": "location", "latitude": 0, "longitude": 37.5}]}},
+        })
+        self.assertEqual(geo.location, Location(0, 37.5))
+        update = {
+            "update_type": "message_callback",
+            "callback": {"user": {"user_id": 42}, "callback_id": "id", "payload": "v1|approach|settings"},
+            "message": {"sender": {"user_id": 999, "is_bot": True}, "body": {"mid": "m1"}},
+        }
+        click = normalize_max_update(update)
+        self.assertEqual((click.user_id, click.chat_id), (geo.user_id, geo.chat_id))
+        del update["callback"]["user"]
+        self.assertIsNone(normalize_max_update(update))
+
     def test_max_callback(self):
         update = {
             "update_type": "message_callback",
