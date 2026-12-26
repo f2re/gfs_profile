@@ -30,6 +30,7 @@ PRODUCT_LABELS = {
     "meteogram": "Метеограмма",
     "icing": "Обледенение",
     "route": "Маршрут",
+    "approach": "Направления подлёта",
     "weathernext3": "WeatherNext 3",
 }
 PRODUCT_ICONS = {
@@ -41,14 +42,16 @@ PRODUCT_ICONS = {
     "meteogram": "📊",
     "icing": "❄️",
     "route": "✈️",
+    "approach": "🧭",
     "weathernext3": "🌐",
 }
-# Two large controls per row keep all eight products visible on a phone.
+# Keep long labels on a full-width row.
 PRODUCT_ROWS = (
     ("profile", "aero"),
     ("windgram", "cloudgram"),
     ("meteogram", "map"),
     ("icing", "route"),
+    ("approach",),
     ("weathernext3",),
 )
 

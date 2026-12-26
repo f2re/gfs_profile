@@ -69,6 +69,18 @@ class TelegramUserStateTests(unittest.TestCase):
         self.assertEqual(params["mode"], "gif")
         self.assertEqual((params["from"], params["to"], params["time_step"]), (0, 48, 3))
         self.assertEqual(((params["to"] - params["from"]) // params["time_step"]) + 1, 17)
+        self.assertEqual(params["radius"], 500)
+
+    def test_saved_maps_keep_regional_and_historical_radius(self):
+        for radius in (50, 100, 250, 500, 750, 1000, 125.5):
+            with self.subTest(radius=radius):
+                save_product_selection(1, "map", {"mode": "single", "lead": 24, "radius": radius},
+                                       self.point(), db_path=self.db)
+                saved = get_product_preference(1, "map", db_path=self.db)
+                self.assertEqual(saved.params["radius"], radius)
+                self.assertEqual(saved.params["variants"]["single"]["radius"], radius)
+                record_product_success(1, "map", saved.params, self.point(), db_path=self.db)
+                self.assertEqual(get_last_success_preference(1, db_path=self.db).params["radius"], radius)
 
     def test_long_map_period_gets_compatible_step(self):
         params = normalise_product_params("map", {"mode": "gif", "from": 0, "to": 96, "time_step": 3})

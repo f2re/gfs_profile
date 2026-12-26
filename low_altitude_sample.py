@@ -14,7 +14,9 @@ import pandas as pd
 from messenger.contracts import CommonProductResult, ProductAttachment
 from plot_style import METEO, apply_meteo_rcparams, style_axis
 from vertical_coordinates import ModelSurface, screen_native_levels, HEIGHT_COLUMN
-from low_altitude_render import render_mobile_profile, profile_curve, uncovered_intervals, inward_label_alignment
+from low_altitude_render import (render_mobile_profile, profile_curve, uncovered_intervals,
+                                 inward_label_alignment, mark_model_ground)
+from forecast_presentation import forecast_run_label
 
 TOP_M = 4000.0
 LEVELS = (1000, 975, 950, 925, 900, 850, 800, 750, 700, 650, 600, 550, 500, 450, 400, 350, 300)
@@ -60,7 +62,7 @@ def render_lower_profile(result, rows, zs, ps, path):
                  color=METEO.axis_text, va="top")
         fig.text(.055, .920, "0–4000 гп.м над модельным рельефом · GFS 0.25°",
                  fontsize=12.5, color=METEO.axis_text, va="top")
-        fig.text(.055, .889, f"Run {result.run.date} {result.run.cycle}Z  ·  +{result.lead_hour} ч  →  {result.valid_time_utc:%d.%m %H:%M} UTC",
+        fig.text(.055, .889, f"{forecast_run_label(result.run)}  ·  +{result.lead_hour} ч  →  {result.valid_time_utc:%d.%m %H:%M} UTC",
                  fontsize=11, color=METEO.axis_text, va="top")
         fig.text(.055, .861, f"Узел {result.grid_lat:.2f}°, {result.grid_lon:.2f}°  ·  Zg поверхности {zs:.0f} гп.м  ·  Ps {ps:.1f} гПа",
                  fontsize=10.5, color=METEO.axis_text, va="top")
@@ -68,6 +70,7 @@ def render_lower_profile(result, rows, zs, ps, path):
         for ax in axes:
             style_axis(ax)
             ax.set_ylim(0, TOP_M)
+            mark_model_ground(ax, label=ax is axes[0])
             ax.yaxis.set_major_locator(MultipleLocator(500))
             # Coverage is explicit; no profile is filled below/above the native samples.
             for a, b in uncovered_intervals(rows, LEVELS, TOP_M):
@@ -101,7 +104,7 @@ def render_lower_profile(result, rows, zs, ps, path):
         ax.set_title("V, м/с", fontsize=13, fontweight="bold")
 
         ax = axes[3]
-        ax.set_title("dd° / V", fontsize=13, fontweight="bold")
+        ax.set_title("Ветер · ° / м/с", fontsize=13, fontweight="bold")
         ax.set_xlim(0, 1)
         ax.set_xticks([])
         # Select labels by displayed height spacing; objective curves retain every row.
@@ -117,11 +120,11 @@ def render_lower_profile(result, rows, zs, ps, path):
 
         finite_speed = speed[np.isfinite(speed)]
         max_text = f"{max(finite_speed):.1f} м/с" if finite_speed.size else "нет данных"
-        fig.text(.055, .088, f"Vmax в показанных узлах: {max_text}  ·  {len(rows)} уровней",
+        fig.text(.055, .088, f"Самый сильный ветер на графике — {max_text}  ·  {len(rows)} уровней",
                  fontsize=12, fontweight="bold", color=METEO.axis_text)
-        fig.text(.055, .057, "Серое: вне доступных изобарических узлов. Ветер — откуда.",
+        fig.text(.055, .057, "Серое — нет данных на этой высоте. Градусы показывают, откуда дует ветер.",
                  fontsize=9.5, color=METEO.axis_text)
-        fig.text(.055, .034, "GFS data · Zg − Zg поверхности · исследовательский вариант",
+        fig.text(.055, .034, "Модель GFS · высота от поверхности модели · исследовательский вариант",
                  fontsize=9.5, color=METEO.axis_text)
         fig.savefig(path, dpi=160, facecolor=METEO.figure_bg)
     finally:

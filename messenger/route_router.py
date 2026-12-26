@@ -14,7 +14,7 @@ from geocode import GeoPoint
 
 from .callback_codec import CallbackCodecError, decode_callback, encode_callback
 from .contracts import MessengerGateway, NormalizedEvent, ProgressEvent, UiButton, UiKeyboard
-from .meteogram_router import MeteogramMessengerRouter
+from .route_map_router import RouteMapMessengerRouter
 from .profile_service import cleanup_product_result
 from .route_service import (
     DEFAULT_ROUTE_PARAMS,
@@ -70,7 +70,8 @@ def _route_keyboard(params: dict[str, Any]) -> UiKeyboard:
     lead_rows = [[UiButton(("✓ " if p["lead"] == value else "") + f"+{value}ч", "callback", encode_callback("route", "lead", value)) for value in ROUTE_LEADS[:3]],
                  [UiButton(("✓ " if p["lead"] == value else "") + f"+{value}ч", "callback", encode_callback("route", "lead", value)) for value in ROUTE_LEADS[3:]]]
     return menu_keyboard([
-        [UiButton("▶️ Построить", "callback", encode_callback("route", "run"))],
+        [UiButton("▶️ Построить", "callback", encode_callback("route", "run")),
+         UiButton("🗺️ Карта и анимация", "callback", encode_callback("route", "weather"))],
         *lead_rows,
         [UiButton(("✓ " if p["speed"] == value else "") + f"{value}", "callback", encode_callback("route", "speed", value)) for value in ROUTE_SPEEDS],
         [UiButton(("✓ " if p["spatial_step"] == value else "") + f"{value} км", "callback", encode_callback("route", "grid", value)) for value in ROUTE_SPATIAL_STEPS_KM],
@@ -99,9 +100,9 @@ def _route_progress(origin: GeoPoint, destination: GeoPoint, params: dict[str, A
     return header + body
 
 
-class RouteMessengerRouter(MeteogramMessengerRouter):
+class RouteMessengerRouter(RouteMapMessengerRouter):
 
-    home_products = MeteogramMessengerRouter.home_products + ("route",)
+    home_products = RouteMapMessengerRouter.home_products + ("route",)
 
     def __init__(self, dependencies: RouterDependencies, *, route_builder: Callable[..., Any] = build_route_product_result, route_parser: Callable[[str], ParsedRouteInput] = parse_route_input, **kwargs: Any) -> None:
         super().__init__(dependencies, **kwargs)
@@ -202,6 +203,10 @@ class RouteMessengerRouter(MeteogramMessengerRouter):
             elif data.action == "grid": p["spatial_step"] = int(data.value)
             elif data.action == "mode": p["mode"] = str(data.value)
             elif data.action == "run": await self._run_route(event, gateway, origin, destination, p, None); return
+            elif data.action == "weather":
+                from route_weather_config import initial_route_map_params
+                await self._route_map_card(event,gateway,origin,destination,initial_route_map_params(p["lead"]))
+                return
             elif data.action == "restart": await self._ask_route(event, gateway, p); return
             elif data.action == "cancel": self.sessions.clear(event.platform, event.user_id, event.chat_id); await gateway.send_text(event.chat_id, "Выбор отменён.", keyboard=menu_keyboard([])); return
             else: return

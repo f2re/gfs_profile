@@ -172,6 +172,10 @@ class ScheduleSpecTests(unittest.TestCase):
         self.assertEqual(spec["params"]["to"], 48)
         self.assertEqual(spec["params"]["time_step"], 3)
         self.assertEqual(spec["params"]["radius"], 80.0)
+        state["radius"] = 1000
+        self.assertEqual(schedule_spec_from_product_state(state)["params"]["radius"], 1000)
+        del state["radius"]
+        self.assertEqual(schedule_spec_from_product_state(state)["params"]["radius"], 500)
 
     def test_document_meteogram_preserves_model_period_and_format(self) -> None:
         state = {

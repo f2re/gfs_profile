@@ -6,7 +6,7 @@ from typing import Sequence
 import numpy as np
 from matplotlib.artist import Artist
 
-from meteogram_plot_common import COLORS, PRECIPITATION_RATE_CAP_MM_H
+from meteogram_plot_common import COLORS, PRECIPITATION_RATE_CAP_MM_H, _add_symbol_key
 
 TREND_WINDOW_HOURS = 24.0
 CRITICAL_MARKER_COLOR = "#b3262e"
@@ -160,6 +160,7 @@ def _critical_markers(
     indices = critical_episode_indices(values, mask, mode=mode)
     if not indices:
         return None
+    axis._meteogram_has_critical = True
     displayed = np.asarray(values if display_values is None else display_values, dtype=float)
     return axis.scatter(
         np.asarray(x)[indices],
@@ -169,6 +170,7 @@ def _critical_markers(
         facecolor=CRITICAL_MARKER_COLOR,
         edgecolor="white",
         linewidth=0.65,
+        clip_on=False,  # The full diamond must remain visible at 100% and at interval edges.
         zorder=16,
         label="_nolegend_",
     )
@@ -269,6 +271,10 @@ def add_temperature_diagnostics(axis, x, series, tracked) -> None:
         mode="max",
     )
 
+    _add_symbol_key(axis, minimum_markers, "мин. за сутки")
+    _add_symbol_key(axis, maximum_markers, "макс. за сутки")
+    _add_symbol_key(axis, low_markers, f"мороз ≤ {TEMPERATURE_CRITICAL_LOW_C:g} °C".replace("-", "−"))
+    _add_symbol_key(axis, high_markers, f"жара ≥ {TEMPERATURE_CRITICAL_HIGH_C:g} °C")
     axis._meteogram_temperature_trend = trend
     axis._meteogram_temperature_trend_artist = trend_artist
     axis._meteogram_daily_temperature_labels = labels
@@ -287,7 +293,7 @@ def add_humidity_diagnostics(axis, x, series) -> None:
         series.times,
         humidity,
         color="#195d8d",
-        label="RH, среднее за 24 ч",
+        label="среднее за 24 ч",
     )
     markers = _critical_markers(
         axis,
@@ -296,6 +302,7 @@ def add_humidity_diagnostics(axis, x, series) -> None:
         humidity >= HUMIDITY_CRITICAL_PCT,
         mode="max",
     )
+    _add_symbol_key(axis, markers, f"влажность ≥ {HUMIDITY_CRITICAL_PCT:g} %")
     axis._meteogram_humidity_trend = trend
     axis._meteogram_humidity_trend_artist = trend_artist
     axis._meteogram_humidity_critical_markers = markers
@@ -312,6 +319,7 @@ def add_precipitation_diagnostics(axis, x, values) -> None:
         mode="max",
         display_values=displayed,
     )
+    _add_symbol_key(axis, markers, f"осадки ≥ {PRECIPITATION_CRITICAL_MM_H:g} мм/ч")
     axis._meteogram_precipitation_critical_markers = markers
 
 
@@ -324,7 +332,7 @@ def add_wind_pressure_diagnostics(axis, pressure_axis, x, series) -> None:
         series.times,
         wind,
         color="#183f76",
-        label="ветер, среднее за 24 ч",
+        label="ветер за 24 ч",
     )
     wind_markers = _critical_markers(
         axis,
@@ -351,11 +359,13 @@ def add_wind_pressure_diagnostics(axis, pressure_axis, x, series) -> None:
             series.times,
             pressure,
             color="#3f4a52",
-            label="давление, среднее за 24 ч",
+            label="давление за 24 ч",
         )
         pressure_axis._meteogram_pressure_trend = pressure_trend
         pressure_axis._meteogram_pressure_trend_artist = pressure_trend_artist
 
+    _add_symbol_key(axis, wind_markers, f"ветер ≥ {WIND_CRITICAL_MS:g} м/с")
+    _add_symbol_key(axis, gust_markers, f"порывы ≥ {GUST_CRITICAL_MS:g} м/с")
     axis._meteogram_wind_trend = wind_trend
     axis._meteogram_wind_trend_artist = wind_trend_artist
     axis._meteogram_wind_critical_markers = wind_markers

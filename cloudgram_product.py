@@ -84,6 +84,9 @@ class CloudgramCell:
     precip_interval_hours: float | None = None
     conv_precip_interval_hours: float | None = None
     precip_source: str = "accumulation"
+    # Only fields read from an averaged GRIB message appear here. A null
+    # interval means that the source does not specify its duration.
+    cloud_averages: tuple[tuple[str, float | None], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -213,17 +216,18 @@ def _hazard_score(
     return score, ", ".join(dict.fromkeys(reasons)) if reasons else "спокойно"
 
 
-def _instant_or_average(datasets, names: tuple[str, ...], type_of_level: tuple[str, ...], duration_hours: float) -> float | None:
+def _cloud_field(datasets, names, type_of_level, duration_hours, key, averages):
+    """Keep the original instant-first choice and record actual fallback periods."""
     value = scalar_from_datasets(datasets, names, type_of_level=type_of_level, step_types=("instant",))
     if value is not None:
-        return value
-    return scalar_from_datasets(
-        datasets,
-        names,
-        type_of_level=type_of_level,
-        step_types=("avg", "average"),
+        return _clip_pct(value)
+    value, hours = _selected_scalar(datasets, GribFieldSelector(
+        names=names, type_of_level=type_of_level, step_types=("avg", "average"),
         interval_hours=float(duration_hours),
-    )
+    ))
+    if value is not None:
+        averages.append((key, hours if hours is not None and hours > 0 else None))
+    return _clip_pct(value)
 
 
 def _selected_scalar(datasets, selector: GribFieldSelector) -> tuple[float | None, float | None]:
@@ -321,10 +325,11 @@ def _read_cloudgram_cell(
     requested_interval = max(1.0, float(duration_hours))
     with tempfile.TemporaryDirectory() as tmp:
         datasets = open_grib_datasets(path, Path(tmp))
-        low = _clip_pct(_instant_or_average(datasets, ("lcc", "lcdc"), ("lowCloudLayer",), requested_interval))
-        mid = _clip_pct(_instant_or_average(datasets, ("mcc", "mcdc"), ("middleCloudLayer",), requested_interval))
-        high = _clip_pct(_instant_or_average(datasets, ("hcc", "hcdc"), ("highCloudLayer",), requested_interval))
-        total = _clip_pct(_instant_or_average(datasets, ("tcc", "tcdc"), ("atmosphere", "entireAtmosphere"), requested_interval))
+        averages = []
+        low = _cloud_field(datasets, ("lcc", "lcdc"), ("lowCloudLayer",), requested_interval, "low", averages)
+        mid = _cloud_field(datasets, ("mcc", "mcdc"), ("middleCloudLayer",), requested_interval, "mid", averages)
+        high = _cloud_field(datasets, ("hcc", "hcdc"), ("highCloudLayer",), requested_interval, "high", averages)
+        total = _cloud_field(datasets, ("tcc", "tcdc"), ("atmosphere", "entireAtmosphere"), requested_interval, "total", averages)
         conv_cloud = _clip_pct(
             scalar_from_datasets(
                 datasets,
@@ -434,6 +439,7 @@ def _read_cloudgram_cell(
             precip_interval_hours=precip_interval,
             conv_precip_interval_hours=conv_interval,
             precip_source=precip_source,
+            cloud_averages=tuple(averages),
         ),
         grid_lat,
         grid_lon,

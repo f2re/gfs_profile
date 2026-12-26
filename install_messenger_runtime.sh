@@ -170,6 +170,10 @@ case "$ACTION" in
       systemctl restart "${SERVICE_NAME}.service" || true
       fail "Runtime не прошёл /ready; возвращён Telegram-only режим"
     fi
+    if [[ "$NO_RESTART" -eq 0 ]]; then
+      root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+      bash "$root/deploy_mini_app.sh" "$INSTALL_DIR" "$SERVICE_USER" || fail "Ошибка настройки Mini App"
+    fi
     if ! run_registration; then
       fail "Runtime запущен, но регистрация меню или webhook не прошла. Исправьте HTTPS/env и повторите регистрацию; endpoint оставлен активным, чтобы не создавать недоступные частичные подписки."
     fi

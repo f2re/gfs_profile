@@ -7,6 +7,7 @@ import numpy as np
 
 from gfs_core import ProfileResult
 from plot_style import METEO, add_footer, apply_meteo_rcparams, style_axis
+from product_visual_style import GROUND, GROUND_TINT, finite
 
 PRESSURE_TICKS = (1000, 925, 850, 700, 500, 300, 200, 100)
 WIND_LEVELS = (1000, 925, 850, 700, 500, 300, 200)
@@ -38,6 +39,17 @@ def _setup_pressure_axis(axis, df) -> None:
     axis.set_yticklabels(labels)
     style_axis(axis)
     axis.tick_params(labelsize=9)
+
+
+def _mark_ground(axes, result):
+    surface = getattr(getattr(result, "terrain", None), "surface", None)
+    pressure = getattr(surface, "pressure_hpa", None)
+    if not finite(pressure) or not PLOT_PRESSURE_TOP < pressure <= PLOT_PRESSURE_BOTTOM:
+        return ""
+    for ax in axes:
+        ax.axhspan(pressure, PLOT_PRESSURE_BOTTOM, facecolor=GROUND_TINT, lw=0, zorder=1.6)
+        ax.axhline(pressure, color=GROUND, linewidth=1.6, zorder=2.1)
+    return f"Земля · {pressure:.0f} гПа"
 
 
 def _nearest_rows(df, levels: tuple[int, ...], tolerance_hpa: float = 35.0):
@@ -118,7 +130,7 @@ def write_profile_png(result: ProfileResult) -> Path:
             axes[0].plot(df["dewpoint_c"], pressure, label="Td — точка росы", color=METEO.dewpoint, linewidth=2.15)
         axes[0].axvline(0, linewidth=1.0, color=METEO.freezing, linestyle="--", alpha=0.82)
         axes[0].set_xlabel("T / Td, °C")
-        axes[0].set_ylabel("p, гПа / Zg, км MSL")
+        axes[0].set_ylabel("Давление, гПа / высота над морем, км")
         axes[0].set_title("Температура и точка росы")
         axes[0].legend(loc="best", fontsize=8)
 
@@ -156,9 +168,13 @@ def write_profile_png(result: ProfileResult) -> Path:
         axes[3].set_title("Ветер")
         for axis in axes:
             _setup_pressure_axis(axis, df)
+        ground = _mark_ground(axes, result)
+        if ground:
+            fig.text(.019, .046, ground, fontsize=9.3, color=GROUND, weight="bold",
+                     bbox=dict(facecolor=GROUND_TINT, edgecolor=GROUND, pad=2))
 
         add_footer(fig, _diagnostic_text(result, df), y=0.045, fontsize=10)
-        add_footer(fig, "Zg: геопотенциальная высота над уровнем моря · ветер: откуда, ° / м/с", fontsize=9)
+        add_footer(fig, "Zg — геопотенциальная высота над уровнем моря · ветер — откуда, ° / м/с", fontsize=9)
         fig.tight_layout(rect=(0, 0.09, 1, 0.92))
         fig.savefig(out_path, dpi=170, bbox_inches="tight")
     except Exception:

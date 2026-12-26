@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from feature_flags import product_available, require_product
+from composite_map_config import MAP_RADIUS_KM, checked_map_radius
 
 """Persistent Telegram user locations and product preferences.
 
@@ -64,16 +65,16 @@ _DEFAULTS: dict[str, dict[str, Any]] = {
         "to": 48,
         "time_step": 3,
         "basemap": "places",
-        "radius": 100,
+        "radius": MAP_RADIUS_KM,
     },
     "meteogram": {"source_id": "gfs", "days": 5, "output_format": "png"},
     "route": {"lead": 24, "speed": 300, "mode": "simple", "spatial_step": 50},
 }
 
 _MAP_VARIANT_DEFAULTS: dict[str, dict[str, Any]] = {
-    "gif": {"from": 0, "to": 48, "time_step": 3, "basemap": "places", "radius": 100},
-    "series": {"from": 0, "to": 48, "time_step": 3, "basemap": "places", "radius": 100},
-    "single": {"lead": 24, "basemap": "places", "radius": 100},
+    "gif": {"from": 0, "to": 48, "time_step": 3, "basemap": "places", "radius": MAP_RADIUS_KM},
+    "series": {"from": 0, "to": 48, "time_step": 3, "basemap": "places", "radius": MAP_RADIUS_KM},
+    "single": {"lead": 24, "basemap": "places", "radius": MAP_RADIUS_KM},
 }
 
 
@@ -431,7 +432,12 @@ def _normalise_map_variant(mode: str, raw: Mapping[str, Any] | None) -> dict[str
     basemap = str(source.get("basemap", "places"))
     if basemap not in {"basic", "water", "places", "roads"}:
         basemap = "places"
-    radius = _safe_int(source.get("radius"), 100, 1, 100)
+    try:
+        radius = checked_map_radius(source.get("radius", MAP_RADIUS_KM))
+    except ValueError:
+        # Invalid persisted settings use the normal default; valid historical
+        # 50/100 km selections and regional extents retain their exact value.
+        radius = MAP_RADIUS_KM
     if mode == "single":
         return {
             "lead": _safe_int(source.get("lead"), 24, 0, 384),

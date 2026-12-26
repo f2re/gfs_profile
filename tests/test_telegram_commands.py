@@ -12,7 +12,7 @@ class TelegramCommandTests(unittest.TestCase):
         self.assertEqual(
             names,
             [
-                "start", "help", "profile", "route", "aero", "windgram",
+                "start", "help", "profile", "route", "route_map", "approach", "approach_settings", "aero", "windgram",
                 "cloudgram", "meteogram", "map", "icing", "schedule", "settings",
                 "cycle", "status", "cancel",
             ],

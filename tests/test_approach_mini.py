@@ -1,0 +1,161 @@
+from contextlib import ExitStack
+import asyncio
+import base64
+import gzip
+import hmac
+import json
+import os
+from pathlib import Path
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import Mock, patch
+from urllib.parse import urlencode
+
+import httpx
+from fastapi import FastAPI
+
+from approach_settings import operator_settings
+from geocode import GeoPoint
+from messenger.approach_mini import MiniApp
+from messenger.contracts import NormalizedEvent, UiKeyboard
+from messenger.max.gateway import MaxGateway, _keyboard_attachment
+from messenger.mini_launch import launch_rows
+from messenger.router import MessengerRouter, RouterDependencies
+from telegram_icing import telegram_markup
+
+
+def signed(platform, user=77, age=0, context=""):
+    fields = dict(user=json.dumps(dict(id=user, first_name="Иван + Б")), auth_date=str(int(time.time()-age)))
+    if context:
+        fields["start_param"] = context
+    key = hmac.digest(b"WebAppData", (platform+"-test").encode(), "sha256")
+    message = "\n".join(k+"="+v for k, v in sorted(fields.items()))
+    return urlencode({**fields, "hash": hmac.digest(key, message.encode(), "sha256").hex()})
+
+
+class MiniTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        tmp = self.stack.enter_context(tempfile.TemporaryDirectory())
+        self.stack.enter_context(patch("messenger.mini_launch.STATE", Path(tmp)/"receipt"))
+        self.stack.enter_context(patch.dict(os.environ, dict(
+            APPROACH_MINI_MODE="auto", MESSENGER_RUNTIME_ENABLED="1",
+            MESSENGER_PREFERENCES_DB=tmp+"/prefs.db", APPROACH_MINI_URL="https://example.org/mini/approach",
+            TELEGRAM_ENABLED="1", MAX_ENABLED="1", TELEGRAM_BOT_TOKEN="telegram-test", MAX_BOT_TOKEN="max-test",
+            MAX_WEBHOOK_SECRET="secret", MAX_WEBHOOK_URL="https://example.org/hooks/max",
+            MAX_MINI_BOT_USERNAME="@WeatherBot")))
+        self.point = GeoPoint(55.75, 37.62, "Москва")
+        self.router = MessengerRouter(RouterDependencies(geocode=lambda q, limit: [self.point]))
+        self.mini = MiniApp(self.router)
+        self.addAsyncCleanup(self.mini.shutdown)
+        app = FastAPI()
+        app.include_router(self.mini.api)
+        self.client = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="https://example.org/mini/approach/")
+        self.addAsyncCleanup(self.client.aclose)
+
+    async def post(self, platform, action, auth=None, **params):
+        data = dict(initData=signed(platform) if auth is None else auth, **params)
+        return await self.client.post(platform+"/"+action, json=data)
+
+    async def test_native_buttons_and_pages(self):
+        for platform in ("telegram", "max"):
+            response = await self.client.get(platform)
+            self.assertEqual(response.status_code, 200)
+            self.assertNotIn(platform+"-test", response.text)
+            self.assertIn("max-web-app.js" if platform=="max" else "telegram-web-app.js", response.text)
+            self.assertIn("function crossTime", response.text)
+            event = NormalizedEvent(platform, "x", "CALLBACK", "77", "77")
+            keyboard = UiKeyboard.from_rows(launch_rows(event, self.point, 48))
+            if platform == "telegram":
+                native = telegram_markup(keyboard).inline_keyboard[0][0]
+                self.assertIn("/telegram?point=", native.web_app.url)
+                payload = native.web_app.url.split("=")[-1]
+                self.assertIsNone(native.callback_data)
+            else:
+                native = _keyboard_attachment(keyboard)["payload"]["buttons"][0][0]
+                self.assertEqual((native["type"], native["web_app"]), ("open_app", "WeatherBot"))
+                payload = native["payload"]
+                self.assertLessEqual(len(payload), 512)
+                init = await self.post(platform, "init", signed(platform, context=payload))
+                self.assertEqual(init.json()["start"], payload)
+            self.assertEqual(json.loads(base64.urlsafe_b64decode(payload+"===")), [55.75, 37.62, "Москва", 48])
+        self.assertFalse(launch_rows(NormalizedEvent("telegram", "x", "TEXT", "77", "-44")))
+        with patch.dict(os.environ, APPROACH_MINI_URL="http://example.org/mini/approach"):
+            self.assertFalse(launch_rows(event))
+            self.assertEqual((await self.client.get("max")).status_code, 404)
+            self.assertEqual((await self.post("telegram", "init")).status_code, 404)
+
+    async def test_max_rejected_open_app_keeps_pack_without_duplicate_on_timeout(self):
+        from messenger.contracts import UiButton
+        from messenger.errors import PlatformPermanentError, PlatformTemporaryError
+        event = NormalizedEvent("max", "x", "CALLBACK", "77", "user:77")
+        keyboard = UiKeyboard.from_rows(launch_rows(event, self.point)+[[UiButton("PNG", "callback", "pack")]])
+        client = Mock()
+        client.edit_message.side_effect = [PlatformPermanentError("MAX HTTP 400: invalid button"), {}]
+        gateway = MaxGateway(client)
+        await gateway.edit_text("user:77", "34", "Выбор", keyboard=keyboard)
+        buttons = client.edit_message.call_args.args[1]["attachments"][0]["payload"]["buttons"]
+        self.assertEqual([[b["type"] for b in r] for r in buttons], [["callback"]])
+        client.send_message.side_effect = PlatformTemporaryError("timeout")
+        with self.assertRaises(PlatformTemporaryError):
+            await gateway.send_text("user:77", "Выбор", keyboard=keyboard)
+        self.assertEqual(client.send_message.call_count, 1)
+
+    async def test_identity_and_size(self):
+        for pf in ("max", "telegram"):
+            raw = signed(pf)
+            for bad in ("", "abc", raw+"&hash=bad", raw+"&user=a", raw.replace("77", "88"),
+                        signed(pf, age=3605), signed(pf, age=-600), signed(pf, user=0),
+                        signed("telegram" if pf=="max" else "max")):
+                self.assertEqual((await self.post(pf, "init", bad)).status_code, 401)
+            self.assertEqual((await self.post(pf, "init", raw, extra="x"*25000)).status_code, 413)
+            self.assertEqual((await self.client.post(pf+"/init", content="{}")).status_code, 415)
+
+    async def test_recalculate_and_owner_isolation(self):
+        with patch("messenger.approach_mini.make_result", return_value=gzip.compress(b'{"rows":[]}')) as compute:
+            for pf in ("telegram", "max"):
+                operator_settings(pf, 77, "timed=off")
+                point = (await self.post(pf, "find", query="Москва")).json()[0]
+                for speed in [360, 220]:
+                    result = await self.post(pf, "calculate", point=point, lead=24, user_id="88",
+                                             settings=f"sector=3 start=500 speed={speed} icing=on head=8:14")
+                    key = result.json()["id"]
+                    await self.mini.jobs[pf, "77"].task
+                    self.assertEqual((await self.post(pf, "status", id=key)).json()["state"], "done")
+                    self.assertEqual((await self.post(pf, "result", id=key)).json(), {"rows": []})
+                    self.assertEqual((await self.post(pf, "result", signed(pf, user=88), id=key)).status_code, 404)
+                    self.assertEqual((await self.post(pf, "cancel", id="bad")).status_code, 404)
+                    prefs = compute.call_args.args[2]
+                    self.assertEqual((prefs.speed, prefs.sector, prefs.start, prefs.timed), (speed, 3, 500, True))
+                    self.assertFalse(operator_settings(pf, 77).timed)
+                    self.assertEqual(operator_settings(pf, 88).speed, 360)
+                self.mini.expire((pf,"77"), key)
+                self.assertEqual((await self.post(pf, "result", id=key)).status_code, 404)
+
+    async def test_validation_and_stop(self):
+        params = dict(lead=24, point=dict(lat=55, lon=37))
+        for extra in (dict(lead=122), dict(lead=True), dict(point=dict(lat=95, lon=0)),
+                      dict(settings="speed=150 radius=1"), dict(settings="timed=off"), dict(settings="temp=8:5")):
+            resp = await self.post("max", "calculate", **{**params, **extra})
+            self.assertEqual(resp.status_code, 422)
+        self.assertEqual(operator_settings("max", 77).speed, 360)
+        reached = threading.Event()
+
+        def compute(point, lead, prefs, progress, cancel):
+            progress(dict(message="Проверка"))
+            reached.set()
+            cancel.wait(3)
+            return b""
+
+        with patch("messenger.approach_mini.make_result", side_effect=compute):
+            key = (await self.post("max", "calculate", **params)).json()["id"]
+            self.assertTrue(await asyncio.to_thread(reached.wait, 2))
+            self.assertEqual((await self.post("max", "init")).json()["active"], key)
+            self.assertEqual((await self.post("max", "calculate", **params)).status_code, 409)
+            await self.post("max", "cancel", id=key)
+            await self.mini.jobs["max", "77"].task
+            self.assertEqual((await self.post("max", "status", id=key)).json()["state"], "cancelled")

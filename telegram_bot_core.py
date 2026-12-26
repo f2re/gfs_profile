@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from composite_map_config import MAP_RADIUS_KM, MAP_RADIUS_CHOICES
+
 import asyncio
 import html
 import os
@@ -500,7 +502,7 @@ async def _run_wizard_product(message, context: ContextTypes.DEFAULT_TYPE, state
             lead_to=int(state.get("to", 24)) if map_mode in {"series", "gif"} else int(state.get("lead", DEFAULT_LEAD)),
             step=int(state.get("time_step", 3)),
             animate=map_mode == "gif",
-            radius_km=float(state.get("radius", 100)),
+            radius_km=float(state.get("radius", MAP_RADIUS_KM)),
             mode=map_mode,
             basemap=str(state.get("basemap", "places")),
         )
@@ -508,7 +510,7 @@ async def _run_wizard_product(message, context: ContextTypes.DEFAULT_TYPE, state
             message,
             "map",
             point.label,
-            f"/map {parsed.location_query} from={parsed.lead_from} to={parsed.lead_to} step={parsed.step} mode={parsed.mode} basemap={parsed.basemap}",
+            f"/map {parsed.location_query} from={parsed.lead_from} to={parsed.lead_to} step={parsed.step} mode={parsed.mode} basemap={parsed.basemap} radius={parsed.radius_km:g}",
             lambda: run_map_product(message, point, parsed, GFS_SEMAPHORE),
             lead_from=parsed.lead_from,
             lead_to=parsed.lead_to,
@@ -863,6 +865,15 @@ async def product_wizard_callback(update: Update, context: ContextTypes.DEFAULT_
         state["from"] = min(int(state.get("from", 0)), value)
     elif data.startswith("wiz:map:step:"):
         state["time_step"] = int(data.rsplit(":", 1)[1])
+    elif data.startswith("wiz:map:radius:"):
+        try:
+            radius = int(data.rsplit(":", 1)[1])
+            if state.get("product") != "map" or radius not in (*MAP_RADIUS_CHOICES, 50):
+                raise ValueError
+        except (TypeError, ValueError):
+            await query.edit_message_text("Выберите охват карты кнопками ниже.", reply_markup=params_keyboard(state))
+            return
+        state["radius"] = radius
     elif data.startswith("wiz:map:basemap:"):
         state["basemap"] = data.rsplit(":", 1)[1]
     else:

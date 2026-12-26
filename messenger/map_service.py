@@ -13,10 +13,12 @@ from composite_map import (
     MAP_MAX_ANIMATION_FRAMES,
     MAP_MAX_PNG_SERIES_FRAMES,
     MAP_RADIUS_KM,
+    area_box_from_radius,
     build_composite_map,
     build_composite_map_frames,
     write_composite_map_gif,
     write_composite_map_png,
+    validate_map_radius,
 )
 from gfs_core import GfsProfileError, GfsRun, latest_available_run_for_lead, validate_lead
 from forecast_presentation import forecast_run_label, forecast_valid_range_label, lead_range_label
@@ -30,7 +32,7 @@ TO_RE = re.compile(r"\bto=(?P<value>\d{1,3})\b", re.IGNORECASE)
 STEP_RE = re.compile(r"\bstep=(?P<value>\d{1,3})\b", re.IGNORECASE)
 MODE_RE = re.compile(r"\bmode=(?P<value>single|one|png|series|png-series|gif|anim|animation)\b", re.IGNORECASE)
 BASEMAP_RE = re.compile(r"\b(?:basemap|base|подложка)=(?P<value>basic|water|places|roads|база|вода|города|дороги)\b", re.IGNORECASE)
-RADIUS_RE = re.compile(r"\bradius=(?P<value>\d{1,3})\b", re.IGNORECASE)
+RADIUS_RE = re.compile(r"\bradius=(?P<value>\S*)", re.IGNORECASE)
 LEAD_RE = re.compile(r"(?:^|\s)(?:lead=|\+|f)(?P<lead>\d{1,3})(?:\s*(?:h|ч|час|часа|часов))?(?=\s|$)", re.IGNORECASE)
 
 DEFAULT_MAP_PARAMS = {
@@ -119,10 +121,8 @@ def normalize_map_params(value: dict[str, Any] | None = None) -> dict[str, Any]:
     result["to"] = int(result["to"])
     result["step"] = int(result["step"])
     result["mode"] = normalize_map_mode(str(result["mode"]))
-    result["radius"] = float(result["radius"])
+    result["radius"] = validate_map_radius(result["radius"])
     result["basemap"] = normalize_basemap(str(result["basemap"]))
-    if not 1 <= float(result["radius"]) <= 100:
-        raise GfsProfileError("radius должен быть 1..100 км")
     if result["mode"] == "single":
         result["to"] = result["from"]
     elif result["mode"] == "gif":
@@ -148,9 +148,11 @@ def parse_map_input(raw_text: str) -> ParsedMapInput:
 
     explicit_range = False
     for regex, key in ((FROM_RE, "from"), (TO_RE, "to"), (STEP_RE, "step"), (RADIUS_RE, "radius")):
+        if key == "radius" and len(list(regex.finditer(text))) > 1:
+            raise GfsProfileError("Укажите радиус карты один раз")
         match = regex.search(text)
         if match:
-            params[key] = int(match.group("value"))
+            params[key] = match.group("value") if key == "radius" else int(match.group("value"))
             explicit_range = explicit_range or key in {"from", "to", "step"}
             text = _strip(text, match)
 
@@ -220,11 +222,11 @@ def map_repeat_command(point: Any, run: GfsRun, params: dict[str, Any]) -> str:
         time_part = f"from={p['from']} to={p['to']} step={p['step']} mode={p['mode']}"
     return (
         f"/map {float(point.lat):.4f} {float(point.lon):.4f} run={run.date}/{run.cycle} "
-        f"{time_part} radius={int(p['radius'])} basemap={p['basemap']}"
+        f"{time_part} radius={p['radius']:g} basemap={p['basemap']}"
     )
 
 
-def format_map_summary(first: dict[str, Any], point: Any, params: dict[str, Any], leads: list[int]) -> str:
+def format_map_summary(first: dict[str, Any], point: Any, params: dict[str, Any], leads: list[int], *, timing=None) -> str:
     run = first["run"]
     mode = normalize_map_mode(params["mode"])
     valid_first = run.run_datetime_utc + timedelta(hours=int(leads[0]))
@@ -233,16 +235,21 @@ def format_map_summary(first: dict[str, Any], point: Any, params: dict[str, Any]
     missing_line = f"\n⚠️ Нет полей GFS: {', '.join(missing)}" if missing else ""
     period = lead_range_label(leads[0], leads[-1], step=params["step"])
     basemap = {"basic": "базовая", "water": "водоёмы", "places": "города", "roads": "дороги"}.get(params["basemap"], "базовая")
-    return (
+    summary = (
         f"🗺 GFS 0.25 · {_mode_title(mode)}\n"
         f"{forecast_run_label(run)}\n{period}\n"
         f"{forecast_valid_range_label(valid_first, valid_last)}\n"
         f"📍 {getattr(point, 'label', 'точка')} · {float(point.lat):.4f}, {float(point.lon):.4f}\n"
-        f"Область: радиус {int(params['radius'])} км · сетка GFS 0.25° · подложка: {basemap}\n"
+        f"Охват карты: {params['radius']:g} км от точки · сетка GFS 0.25° · подложка: {basemap}\n"
         f"Слои: осадки, облачность, гроза, ветер 500 гПа, явления, видимость"
         f"{missing_line}\n"
-        "GFS data"
     )
+    if timing is not None:
+        from weather_map_timing import timing_summary
+        summary += (f"Узел GFS для оценки: {timing['grid_lat']:.4f}, {timing['grid_lon']:.4f} "
+                    f"· {timing['grid_distance_km']:.1f} км от точки\n")
+        summary += timing_summary(timing["rows"], "Первый сигнал у точки по срокам прогноза:") + "\n"
+    return summary + "GFS data · модель"
 
 
 def build_map_product_result(
@@ -263,6 +270,8 @@ def build_map_product_result(
         "radius": radius_km, "basemap": basemap,
     })
     leads = map_leads(params["from"], params["to"], params["step"], params["mode"])
+    # Validate the complete regional subset before probing runs or downloading.
+    area_box_from_radius(point.lat, point.lon, params["radius"])
     if progress_callback:
         progress_callback(ProgressEvent("check", "Проверяю опубликованный цикл GFS"))
     selected_run = run or (run_selector or latest_available_run_for_lead)(max(leads))
@@ -300,10 +309,13 @@ def build_map_product_result(
                 attachments.append(ProductAttachment("image", path, path.name, f"MAP +{int(frame['lead_hour'])} ч · GFS {selected_run.date} {selected_run.cycle}Z", "image/png"))
         else:
             first = build_composite_map(selected_run, leads[0], point, radius_km=params["radius"], basemap=params["basemap"], progress_callback=callback)
+            frames = [first]
             path = Path(write_composite_map_png(first, progress_callback=callback))
             paths = [path]
             attachments = [ProductAttachment("image", path, path.name, f"MAP +{leads[0]} ч · GFS {selected_run.date} {selected_run.cycle}Z", "image/png")]
 
+        from weather_map_timing import point_signal_timings
+        timing = point_signal_timings(frames)
         metadata = {
             "model": "GFS 0.25",
             "data_kind": "model",
@@ -315,11 +327,12 @@ def build_map_product_result(
             "mode": params["mode"], "radius": params["radius"], "basemap": params["basemap"],
             "requested_lat": float(point.lat), "requested_lon": float(point.lon),
             "frame_count": len(leads),
-            "missing_fields": sorted(str(value) for value in (first.get("missing") or set())),
+            "missing_fields": sorted({str(value) for frame in frames for value in (frame.get("missing") or set())}),
+            "signal_timing_at_point": timing,
         }
         return CommonProductResult(
             product="map",
-            summary=format_map_summary(first, point, params, leads),
+            summary=format_map_summary(first, point, params, leads, timing=timing),
             attachments=attachments,
             metadata=metadata,
             repeat_command=map_repeat_command(point, selected_run, params),

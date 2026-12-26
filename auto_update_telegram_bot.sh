@@ -375,7 +375,40 @@ if [[ "$candidate_rev" != "$remote_rev" ]]; then
   exit 1
 fi
 
+# A temporary DNS, certificate or /me failure must not reinstall a working
+# forecast service. Retry only the publication step under the same deploy lock.
+retry_mini_app() {
+  local previous next group stamp="$STATE_DIR/mini-attempt" last=0
+  previous="$(installed_value mini_app)"
+  [[ "$previous" == pending || "$previous" == pending-max ]] || return 0
+  [[ -f "$REPO_ROOT/deploy_mini_app.sh" && -f "$INSTALL_DIR/.env" ]] || return 0
+  if [[ -f "$stamp" ]]; then last="$(stat -c %Y "$stamp")"; fi
+  if (( FORCE_RETRY == 0 && $(date +%s) - last < 900 )); then return 0; fi
+  touch "$stamp"
+  # .env is installed root:<service user>. Never take a runuser target from
+  # the service-writable .install-state.
+  group="$(stat -c %G "$INSTALL_DIR/.env")"
+  if [[ -z "$group" || "$group" == root ]]; then
+    warn "Не определён сервисный пользователь для повтора Mini App"
+    return 0
+  fi
+  if next="$(bash "$REPO_ROOT/deploy_mini_app.sh" "$INSTALL_DIR" "$group")"; then
+    case "$next" in
+      telegram|max|telegram,max|pending|pending-max|disabled)
+        if [[ "$previous" != "$next" ]]; then
+          sed -i "s/^mini_app=.*/mini_app=$next/" "$INSTALL_DIR/.install-state"
+        fi
+        log "Повтор проверки Mini App · $next"
+        ;;
+      *) warn "Неизвестный статус Mini App" ;;
+    esac
+  else
+    warn "Mini App не подтверждено, повтор через 15 минут"
+  fi
+}
+
 if installed_revision_matches "$candidate_rev"; then
+  retry_mini_app
   confirm_tracking_branch
   write_state "up-to-date" "$candidate_rev" "$remote_rev" "$deployed_rev" "$blocked_rev" "Checkout принудительно синхронизирован с remote; /opt уже соответствует commit"
   log "Уже актуально и развёрнуто: ${candidate_rev:0:12}"

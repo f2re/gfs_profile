@@ -19,6 +19,7 @@ SKIP_COMMANDS=0
 SKIP_WEBHOOKS=0
 NO_START=0
 STATUS_ONLY=0
+MINI_STATUS=skipped
 EXTRA_READ_WRITE_PATHS=""
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -63,6 +64,8 @@ $APP_NAME — установка
 Обязательные переменные для --yes:
   TELEGRAM_BOT_TOKEN
   DADATA_API_KEY          если GEOCODER_PROVIDERS содержит dadata
+
+Mini App использует домен вебхука или APPROACH_MINI_URL=https://bot.example.org/mini/approach
 
 Опционально для MAX:
   MAX_BOT_TOKEN MAX_WEBHOOK_URL MAX_WEBHOOK_SECRET
@@ -118,12 +121,14 @@ mask_token() {
 get_env_value() {
   local key="$1" file="$2"
   [[ -f "$file" ]] || return 0
-  grep -E "^[[:space:]]*${key}[[:space:]]*=" "$file" | tail -n 1 | cut -d= -f2- | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//" || true
+  run_root grep -E "^[[:space:]]*${key}[[:space:]]*=" "$file" | tail -n 1 | cut -d= -f2- | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//" || true
 }
 set_env_value() {
   local key="$1" value="$2" tmp
   tmp="$(mktemp)"
-  if [[ -f "$ENV_FILE" ]]; then grep -Ev "^[[:space:]]*${key}[[:space:]]*=" "$ENV_FILE" >"$tmp" || true; fi
+  if [[ -f "$ENV_FILE" ]]; then
+    run_root sed "/^[[:space:]]*${key}[[:space:]]*=/d" "$ENV_FILE" >"$tmp" || { rm -f "$tmp"; return 1; }
+  fi
   printf '%s=%s\n' "$key" "$value" >>"$tmp"
   run_root install -m 0640 -o root -g "$SERVICE_USER" "$tmp" "$ENV_FILE"
   rm -f "$tmp"
@@ -169,6 +174,7 @@ git_rev() {
 }
 
 print_status() {
+  if [[ -f "$STATE_FILE" ]]; then grep "^mini_app=" "$STATE_FILE" >&2 || true; fi
   section "Состояние"
   [[ -d "$INSTALL_DIR" ]] && success "Каталог: $INSTALL_DIR" || warn "Каталог отсутствует: $INSTALL_DIR"
   [[ -x "$VENV_DIR/bin/python" ]] && success "venv: $VENV_DIR" || warn "venv отсутствует"
@@ -237,7 +243,11 @@ configure_env() {
   set_env_value GEOCODER_PROVIDERS "$providers"
   [[ -z "$dadata_token" ]] || set_env_value DADATA_API_KEY "$dadata_token"
 
-  for key in MAX_BOT_TOKEN MAX_WEBHOOK_URL MAX_WEBHOOK_SECRET VK_BOT_TOKEN VK_GROUP_ID VK_CALLBACK_URL VK_CALLBACK_SECRET VK_CONFIRMATION_CODE VK_API_VERSION MESSENGER_RUNTIME_ENABLED MESSENGER_RUNTIME_HOST MESSENGER_RUNTIME_PORT MESSENGER_RUNTIME_LOG_LEVEL MESSENGER_RUNTIME_ACCESS_LOG MESSENGER_PREFERENCES_DB TELEGRAM_PREFERENCES_DB; do
+  # Older templates left the font unquoted, so sourcing .env ran a command named Sans.
+  if run_root grep -qxF 'METEOGRAM_REPORT_FONT=Liberation Sans' "$ENV_FILE"; then
+    run_root sed -i 's/^METEOGRAM_REPORT_FONT=Liberation Sans$/METEOGRAM_REPORT_FONT="Liberation Sans"/' "$ENV_FILE"
+  fi
+  for key in APPROACH_MINI_MODE APPROACH_MINI_URL MAX_MINI_BOT_USERNAME MAX_BOT_TOKEN MAX_WEBHOOK_URL MAX_WEBHOOK_SECRET VK_BOT_TOKEN VK_GROUP_ID VK_CALLBACK_URL VK_CALLBACK_SECRET VK_CONFIRMATION_CODE VK_API_VERSION MESSENGER_RUNTIME_ENABLED MESSENGER_RUNTIME_HOST MESSENGER_RUNTIME_PORT MESSENGER_RUNTIME_LOG_LEVEL MESSENGER_RUNTIME_ACCESS_LOG MESSENGER_PREFERENCES_DB TELEGRAM_PREFERENCES_DB; do
     copy_env_if_set "$key"
   done
 
@@ -342,6 +352,18 @@ wait_runtime_ready() {
   run_root journalctl -u "${SERVICE_NAME}.service" -n 100 --no-pager || true
   fail "Multi-messenger runtime не прошёл /ready: $url"
 }
+configure_mini_app() {
+  [[ "$NO_START" -eq 0 ]] || return 0
+  runtime_enabled || return 0
+  if ! run_root grep -Eq '^[[:space:]]*(APPROACH_MINI_(URL|MODE)|MAX_WEBHOOK_URL|VK_CALLBACK_URL)[[:space:]]*=' "$ENV_FILE"; then
+    MINI_STATUS=disabled
+    return 0
+  fi
+  local mini_args=()
+  [[ "$SKIP_APT" -eq 1 ]] || mini_args+=(--install)
+  MINI_STATUS="$(run_root bash "$REPO_ROOT/deploy_mini_app.sh" "$INSTALL_DIR" "$SERVICE_USER" "${mini_args[@]}")" || fail "Настройка Mini App не завершена"
+  log "Mini App · $MINI_STATUS"
+}
 register_commands() {
   local args=()
   [[ "$SKIP_COMMANDS" -eq 0 ]] || return 0
@@ -384,6 +406,7 @@ service_user=$SERVICE_USER
 venv=$VENV_DIR
 unit=$UNIT_PATH
 entrypoint=messenger_launcher.py
+mini_app=$MINI_STATUS
 messenger_runtime=$(get_env_value MESSENGER_RUNTIME_ENABLED "$ENV_FILE")
 max_configured=$([[ -n "$(get_env_value MAX_BOT_TOKEN "$ENV_FILE")" ]] && printf yes || printf no)
 vk_configured=$([[ -n "$(get_env_value VK_BOT_TOKEN "$ENV_FILE")" ]] && printf yes || printf no)
@@ -419,6 +442,7 @@ main() {
   write_service
   start_service
   wait_runtime_ready
+  configure_mini_app
   register_commands
   register_webhooks
   write_state

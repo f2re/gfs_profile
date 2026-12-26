@@ -17,6 +17,7 @@ from messenger.schedule_router import ScheduleMessengerRouter
 from messenger.scheduler import MessengerScheduler, ScheduleExecutor
 from messenger.platform_config import PlatformStatus, platform_statuses
 from messenger.runtime_resources import RuntimeResources, get_runtime_resources
+from messenger.approach_mini import MiniApp
 from messenger.webhooks import MessengerWebhookService
 
 LOG = logging.getLogger(__name__)
@@ -26,6 +27,7 @@ if weathernext3_enabled():
     ROUTER = RESOURCES.configure_router(WeatherNext3MessengerRouter.default())
 else:
     ROUTER = RESOURCES.configure_router(ScheduleMessengerRouter.default())
+MINI = MiniApp(ROUTER)
 SERVICE = MessengerWebhookService.from_env(router=ROUTER)
 SCHEDULER = MessengerScheduler(
     store=ROUTER.schedule_store,
@@ -53,6 +55,10 @@ def configure_process_resources(resources: RuntimeResources = RESOURCES) -> None
     telegram_meteogram.MAX_CONCURRENT_METEOGRAM = resources.meteogram_limit
     import telegram_icing
     telegram_icing.set_router(ROUTER)
+    import telegram_route_map
+    telegram_route_map.set_router(ROUTER)
+    import telegram_approach
+    telegram_approach.set_router(ROUTER)
     if weathernext3_enabled():
         import telegram_weathernext3
         telegram_weathernext3.WN3_SEMAPHORE = resources.weathernext3_semaphore
@@ -131,6 +137,9 @@ async def lifespan(app: FastAPI):
         await SCHEDULER.shutdown()
         await SERVICE.tasks.shutdown()
         await ROUTER.shutdown_icing()
+        await ROUTER.shutdown_route_maps()
+        await MINI.shutdown()
+        await ROUTER.approaches.shutdown()
         if weathernext3_enabled():
             await ROUTER.shutdown_wn3()
         try: await _stop_telegram(telegram_application)
@@ -177,5 +186,6 @@ async def ready():
 if weathernext3_enabled():
     from messenger.weathernext3_api import router as wn3_api_router
     app.include_router(wn3_api_router)
+app.include_router(MINI.api)
 app.include_router(SERVICE.api_router())
 app.mount("/", legacy_web_app)

@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 from telegram import (
     InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton,
-    ReplyKeyboardMarkup, ReplyKeyboardRemove,
+    ReplyKeyboardMarkup, ReplyKeyboardRemove, WebAppInfo,
 )
 from telegram.ext import ApplicationHandlerStop, CallbackQueryHandler, CommandHandler, MessageHandler, filters
 
@@ -66,8 +66,9 @@ def telegram_markup(keyboard):
                                    selective=True, is_persistent=False,
                                    input_field_placeholder="Город или широта, долгота")
     rows = [[InlineKeyboardButton(button.text, callback_data=native_callback_payload(button.payload)) if button.action == "callback"
+             else InlineKeyboardButton(button.text, web_app=WebAppInfo(button.url)) if button.action == "mini_app"
              else InlineKeyboardButton(button.text, url=button.url) for button in row
-             if button.action in {"callback", "link"}]
+             if button.action in {"callback", "link", "mini_app"}]
             for row in keyboard.rows]
     return InlineKeyboardMarkup([row for row in rows if row])
 
@@ -131,6 +132,12 @@ class TelegramIcingGateway:
     async def answer_callback(self, event, *, text=None):
         if event.callback_id:
             await self.bot.answer_callback_query(callback_query_id=event.callback_id, text=text)
+
+    async def send_animation(self, chat_id, path, *, caption=""):
+        with path.open("rb") as handle:
+            result = await self.bot.send_animation(chat_id=chat_id, animation=handle,
+                caption=caption[:1000], read_timeout=120, write_timeout=120)
+        return self._message(chat_id, result)
 
 
 def _normalized(update):

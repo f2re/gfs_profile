@@ -119,7 +119,7 @@ def _repeat_command(point: GeoPoint, parsed: ParsedMapRequest, run: GfsRun) -> s
         time_part = f"+{parsed.lead_to}"
     else:
         time_part = f"from={parsed.lead_from} to={parsed.lead_to} step={parsed.step} mode={parsed.mode}"
-    radius_part = "" if int(parsed.radius_km) == int(MAP_RADIUS_KM) else f" radius={int(parsed.radius_km)}"
+    radius_part = "" if parsed.radius_km == MAP_RADIUS_KM else f" radius={parsed.radius_km:g}"
     basemap_part = "" if parsed.basemap == MAP_BASEMAP_DEFAULT else f" basemap={parsed.basemap}"
     return f"/map {point.lat:.4f} {point.lon:.4f} run={run.date}/{run.cycle} {time_part}{radius_part}{basemap_part}"
 

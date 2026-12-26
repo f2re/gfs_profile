@@ -4,12 +4,15 @@ import hashlib
 import math
 import os
 import time
+from datetime import timedelta
 from pathlib import Path
 from urllib.parse import urlencode
 
 import numpy as np
 import requests
 from requests import RequestException
+from composite_map_config import (MAP_RADIUS_KM, MAP_MAX_RADIUS_KM, MAP_RADIUS_CHOICES,
+                                  MAP_MAX_GRID_POINTS, checked_map_radius)
 
 from gfs_core import (
     CACHE_DIR,
@@ -24,7 +27,6 @@ from gfs_core import (
     validate_lead,
 )
 
-MAP_RADIUS_KM = 100.0
 MAP_RING_STEP_KM = 25.0
 MAP_MAX_ANIMATION_FRAMES = 18
 MAP_MAX_PNG_SERIES_FRAMES = 18
@@ -59,18 +61,69 @@ MAP_LEVEL_TOKENS = (
 )
 
 
+def validate_map_radius(value: float) -> float:
+    try:
+        return checked_map_radius(value)
+    except ValueError as exc:
+        raise GfsProfileError(str(exc)) from exc
+
+
 def area_box_from_radius(lat: float, lon: float, radius_km: float) -> tuple[float, float, float, float]:
-    if radius_km <= 0 or radius_km > 300:
-        raise GfsProfileError("Радиус карты должен быть в диапазоне 1..300 км")
+    radius_km = validate_map_radius(radius_km)
+    try:
+        lat, lon = float(lat), float(lon)
+        if not math.isfinite(lat) or not math.isfinite(lon) or not -90 <= lat <= 90 or not -180 <= lon <= 180:
+            raise ValueError
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise GfsProfileError("Проверьте широту и долготу точки карты") from exc
     lon = float(_lon180(lon))
     dlat = radius_km / 110.574
-    cos_lat = max(0.08, abs(math.cos(math.radians(lat))))
+    if abs(lat) + dlat >= 85:
+        raise GfsProfileError("Обзор проходит слишком близко к полюсу. Уменьшите радиус карты")
+    cos_lat = abs(math.cos(math.radians(lat)))
     dlon = radius_km / (111.320 * cos_lat)
-    south = round(max(-90.0, lat - dlat), 3)
-    north = round(min(90.0, lat + dlat), 3)
+    south = round(lat - dlat, 3)
+    north = round(lat + dlat, 3)
     west = round(lon - dlon, 3)
     east = round(lon + dlon, 3)
+    grid_points = (math.ceil((north-south)*4)+2) * (math.ceil((east-west)*4)+2)
+    if grid_points > MAP_MAX_GRID_POINTS:
+        raise GfsProfileError("Область карты слишком велика для сетки GFS. Уменьшите радиус обзора")
     return south, north, west, east
+
+
+def validate_composite_map_frames(frames: list[dict]) -> None:
+    """Keep a point animation on one model run, grid and geographic extent."""
+    if not frames:
+        raise GfsProfileError("Нет кадров для анимации")
+    if len(frames) > MAP_MAX_ANIMATION_FRAMES:
+        raise GfsProfileError(f"Анимация ограничена {MAP_MAX_ANIMATION_FRAMES} кадрами")
+    first = frames[0]
+    previous_time = None
+    for frame in frames:
+        try:
+            lead = int(frame["lead_hour"])
+            validate_lead(lead)
+            valid_time = frame["valid_time"]
+            if frame["run"] != first["run"] or valid_time != frame["run"].run_datetime_utc + timedelta(hours=lead):
+                raise GfsProfileError("Цикл или время кадра не соответствует прогнозу карты")
+            if previous_time is not None and valid_time <= previous_time:
+                raise GfsProfileError("Сроки кадров карты должны возрастать")
+            previous_time = valid_time
+            if (frame["point"].lat, frame["point"].lon, frame["radius_km"], frame["box"]) != (
+                    first["point"].lat, first["point"].lon, first["radius_km"], first["box"]):
+                raise GfsProfileError("Точка или охват карты изменились между кадрами")
+            shape = np.asarray(first["x"]).shape
+            if len(shape) != 2 or min(shape) < 2:
+                raise GfsProfileError("Карта требует двумерную сетку GFS")
+            for name in ("lat", "lon", "x", "y"):
+                values = np.asarray(frame[name])
+                if values.shape != shape or not np.isfinite(values).all() or not np.array_equal(values, first[name]):
+                    raise GfsProfileError("Сетка GFS изменилась между кадрами. Анимация остановлена")
+            if not np.array_equal(frame["mask"], first["mask"]):
+                raise GfsProfileError("Область данных карты изменилась между кадрами")
+        except (KeyError, AttributeError, TypeError, ValueError, OverflowError) as exc:
+            raise GfsProfileError("В кадре карты отсутствуют согласованные координаты или сроки") from exc
 
 
 def _box_token(box: tuple[float, float, float, float]) -> str:

@@ -146,7 +146,7 @@ class TelegramMenuNavigationTests(unittest.IsolatedAsyncioTestCase):
                            for row in keyboard.inline_keyboard]
         rows = [tuple(button.callback_data.split(":")[1] for button in row) for row in product_buttons if row]
         self.assertEqual(tuple(rows), product_rows(set(PRODUCT_LABELS) - {"weathernext3"}))
-        self.assertEqual(len(rows), 4)
+        self.assertEqual(rows[-1], ("approach",))
         for row in product_buttons:
             self.assertLessEqual(len(row), 2)
             for button in row:

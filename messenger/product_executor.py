@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from composite_map_config import MAP_RADIUS_KM
+
 from feature_flags import require_product, weathernext3_enabled
 
 """Execute immutable product snapshots through the common meteorological services."""
@@ -149,7 +151,7 @@ def build_snapshot_result(
             lead_to,
             int(params.get("step", params.get("time_step", 3))),
             mode,
-            float(params.get("radius", 100)),
+            float(params.get("radius", MAP_RADIUS_KM)),
             str(params.get("basemap", "places")),
             None,
             progress_callback=progress_callback,

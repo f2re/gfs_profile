@@ -4,7 +4,8 @@ from feature_flags import DISABLED_SOURCE_MESSAGE, disabled_input, product_avail
 
 import asyncio
 import os
-from dataclasses import dataclass
+import secrets
+from dataclasses import dataclass, replace
 from threading import Lock
 from typing import Any, Callable
 
@@ -12,9 +13,10 @@ from forecast_menu import UNVERIFIED_TIME_TEXT, ensure_menu_run, menu_run
 from forecast_time import forecast_lead_label, forecast_time_lines, forecast_range_lines
 from forecast_presentation import FORECAST_READING_HELP
 
+from . import approach
 from .callback_codec import CallbackCodecError, decode_callback, encode_callback
 from .contracts import MessengerGateway, NormalizedEvent, ProgressEvent, UiButton, UiKeyboard
-from .menu_catalog import HOME_TEXT, compact_point_label, product_button_label, product_rows
+from .menu_catalog import HOME_TEXT, compact_point_label, is_cancel_text, product_button_label, product_rows
 from .profile_service import ParsedProfileInput, build_profile_product, cleanup_product_result, parse_profile_input
 from .state import FlowState, InMemorySessionStore
 
@@ -29,6 +31,8 @@ HELP_TEXT = (
     "/windgram — высота × срок · /cloudgram — облака и осадки\n"
     "/meteogram — метеограмма · /map — карта\n"
     "/icing — обледенение по району · /route — маршрут\n"
+    "/route_map — карты и анимация по маршруту\n"
+    "/approach — направления подлёта · /approach_settings — критерии\n"
     "/settings — точки и сценарии · /schedule — расписания\n"
     "/status — состояние · /cancel — отмена · /start — меню\n\n"
     + FORECAST_READING_HELP
@@ -83,7 +87,7 @@ class RouterDependencies:
 
 
 class MessengerRouter:
-    home_products = ("profile",)
+    home_products = ("profile", "approach")
     home_settings = False
     home_schedule = False
 
@@ -97,6 +101,7 @@ class MessengerRouter:
         max_concurrent_gfs: int | None = None,
     ) -> None:
         self.deps = dependencies
+        self.approaches = approach.ApproachJobs()
         self.sessions = sessions or InMemorySessionStore()
         self.default_lead = int(default_lead)
         self.progress_interval_seconds = max(0.25, float(progress_interval_seconds))
@@ -180,6 +185,42 @@ class MessengerRouter:
     async def _text(self, event: NormalizedEvent, gateway: MessengerGateway) -> None:
         command = (event.command or "").lower().lstrip("/")
         text = (event.text or "").strip()
+        state = self.sessions.get(event.platform, event.user_id, event.chat_id)
+        active = state is not None and state.product == "approach"
+        if self.approaches.active(event) and (command in {"status", "cancel"} or is_cancel_text(text)):
+            await self.approaches.control(event, gateway, command or "cancel")
+            return
+        if command == "approach_settings" or (active and text == approach.SETTINGS_LABEL):
+            await approach.show_settings(event, gateway, _command_args(text) if command else "",
+                                         point_token=_approach_token(state))
+            return
+        if command == "approach":
+            args = _command_args(text)
+            if args:
+                await self._resolve_point_text(event, gateway, args, "approach")
+            else:
+                self.sessions.set(event.platform, event.user_id, event.chat_id,
+                                  FlowState(product="approach", step="await_point"))
+                await gateway.send_text(
+                    event.chat_id,
+                    "🧭 Направления подлёта · GFS\n📍 Укажите город, координаты или геолокацию.\n"
+                    "Для расчёта сразу укажите срок, например Москва +24.\n"
+                    "🟢 Сильный сигнал · 🟡 промежуточный · 🔴 без срабатываний · ⚪ неполные данные",
+                    keyboard=menu_keyboard([[UiButton("📍 Геолокация", "request_location")],
+                                            [UiButton(approach.SETTINGS_LABEL, "text")]]),
+                )
+            return
+        if active and command == "status":
+            await gateway.send_text(event.chat_id, "🧭 Подлёт · " + {
+                "choose_place": "выберите населённый пункт", "choose_lead": "выберите срок",
+            }.get(state.step, "укажите точку"))
+            return
+        if active and not command and text:
+            if is_cancel_text(text):
+                command = "cancel"
+            else:
+                await self._resolve_point_text(event, gateway, text, "approach")
+                return
         if command:
             args = _command_args(text)
             if command == "start":
@@ -199,7 +240,7 @@ class MessengerRouter:
                 if not args:
                     await self._ask_point(event, gateway)
                 else:
-                    await self._resolve_profile_text(event, gateway, args)
+                    await self._resolve_point_text(event, gateway, args)
                 return
             if command in {"aero", "windgram", "cloudgram", "meteogram", "map"}:
                 await gateway.send_text(
@@ -208,7 +249,7 @@ class MessengerRouter:
                 )
                 return
         if text:
-            await self._resolve_profile_text(event, gateway, text)
+            await self._resolve_point_text(event, gateway, text)
 
     async def _ask_point(self, event: NormalizedEvent, gateway: MessengerGateway) -> None:
         self.sessions.set(event.platform, event.user_id, event.chat_id, FlowState(step="await_point"))
@@ -218,10 +259,22 @@ class MessengerRouter:
             keyboard=UiKeyboard.from_rows([[UiButton("📍 Геолокация", "request_location"), home_button()]]),
         )
 
-    async def _resolve_profile_text(self, event: NormalizedEvent, gateway: MessengerGateway, raw: str) -> None:
+    async def _resolve_point_text(self, event: NormalizedEvent, gateway: MessengerGateway,
+                                  raw: str, product: str = "profile") -> None:
+        key = event.platform, event.user_id, event.chat_id
+        if product == "approach":
+            request = self.sessions.set(*key, FlowState(product=product, step="await_point"))
         try:
+            # "55 37" is a coordinate pair, including when the longitude is an integer.
+            if product == "approach":
+                from geocode import parse_coordinates
+                coords = parse_coordinates(raw)
+                if coords is not None:
+                    raw = f"{coords.lat} {coords.lon}"
             parsed = self.deps.profile_parser(raw, self.default_lead)
             candidates = await asyncio.to_thread(self.deps.geocode, parsed.location_query, 5)
+            if product == "approach" and self.sessions.get(*key) is not request:
+                return  # Cancelled or superseded while the geocoder was running.
         except Exception as exc:
             await gateway.send_text(event.chat_id, f"Ошибка: {exc}")
             return
@@ -230,24 +283,26 @@ class MessengerRouter:
             return
         if len(candidates) > 1:
             state = FlowState(
-                step="choose_place",
+                product=product, step="choose_place",
                 candidates=list(candidates[:5]),
                 pending_lead=parsed.lead_hour if parsed.lead_from_user else None,
                 pending_run=parsed.run,
             )
             self.sessions.set(event.platform, event.user_id, event.chat_id, state)
             rows = [
-                [UiButton(_short_label(point), "callback", encode_callback("profile", "place", index))]
+                [UiButton(_short_label(point), "callback", _point_payload(state, "place", index))]
                 for index, point in enumerate(state.candidates)
             ]
-            rows.append([UiButton("✖️ Отмена", "callback", encode_callback("flow", "cancel"))])
+            cancel = (_point_payload(state, "dismiss", 0) if product == "approach"
+                      else encode_callback("flow", "cancel"))
+            rows.append([UiButton("✖️ Отмена", "callback", cancel)])
             await gateway.send_text(event.chat_id, "Найдено несколько точек. Выберите нужную:", keyboard=UiKeyboard.from_rows(rows))
             return
         point = candidates[0]
         if parsed.lead_from_user:
-            await self._run_profile(event, gateway, point, parsed.lead_hour, parsed.run)
+            await self._run_point_product(event, gateway, product, point, parsed.lead_hour, parsed.run)
             return
-        state = FlowState(step="choose_lead", point=point, pending_run=parsed.run)
+        state = FlowState(product=product, step="choose_lead", point=point, pending_run=parsed.run)
         self.sessions.set(event.platform, event.user_id, event.chat_id, state)
         await self._send_lead_picker(event, gateway, state, page=0)
 
@@ -262,7 +317,9 @@ class MessengerRouter:
             f"геолокация {event.location.lat:.4f}, {event.location.lon:.4f}",
             event.platform,
         )
-        state = FlowState(step="choose_lead", point=point)
+        previous = self.sessions.get(event.platform, event.user_id, event.chat_id)
+        product = "approach" if previous and previous.product == "approach" else "profile"
+        state = FlowState(product=product, step="choose_lead", point=point)
         self.sessions.set(event.platform, event.user_id, event.chat_id, state)
         await self._send_lead_picker(event, gateway, state, page=0)
 
@@ -274,6 +331,21 @@ class MessengerRouter:
             await gateway.send_text(event.chat_id, "Сценарий устарел. Начните заново: /start")
             return
         await gateway.answer_callback(event)
+        if event.callback_payload == approach.OPEN:
+            await self._text(replace(event, command="approach", text="/approach"), gateway)
+            return
+        if data.scope == "approach" and data.action in {
+                "settings", "radius", "height", "speed", "timed", "sector", "panel"}:
+            allowed = {"radius": approach.RADII_KM, "height": approach.HEIGHTS_M,
+                       "speed": approach.SPEEDS, "timed": ("on", "off"), "sector": approach.SECTORS}
+            argument = f"{data.action}={data.value}" if data.value in allowed.get(data.action, ()) else ""
+            state = self.sessions.get(event.platform, event.user_id, event.chat_id)
+            panel = data.value if data.action == "panel" else "motion" if data.action in ("speed", "timed") else ""
+            await approach.show_settings(event, gateway, argument, point_token=_approach_token(state), panel=panel)
+            return
+        if data.scope == "approach" and data.action == "cancel" and self.approaches.active(event):
+            await self.approaches.control(event, gateway, "cancel")
+            return
         if data.scope == "flow" and data.action == "cancel":
             self.sessions.clear(event.platform, event.user_id, event.chat_id)
             await gateway.send_text(event.chat_id, "Выбор отменён.", keyboard=UiKeyboard.from_rows([[home_button()]]))
@@ -285,14 +357,33 @@ class MessengerRouter:
         if state is None:
             await gateway.send_text(event.chat_id, "Сценарий устарел после перезапуска. Начните заново: /start")
             return
-        if data.scope == "profile" and data.action == "place":
+        if data.scope not in {"profile", "approach"} or state.product != data.scope:
+            await gateway.send_text(event.chat_id, "Выбор устарел. Откройте /start.")
+            return
+        if data.scope == "approach":
+            # The session is scoped to a user/chat. Bind the button to this
+            # specific point as well, including when another card is still visible.
+            token, _, value = (data.value or "").partition(".")
+            step = "choose_place" if data.action in {"place", "dismiss"} else "choose_lead"
+            if not token or token != state.params.get("_point_token") or state.step != step or not value.isdecimal():
+                await gateway.send_text(event.chat_id, "Карточка устарела. Используйте последний выбор точки или /approach.")
+                return
+            data = replace(data, value=value)
+        if data.action == "dismiss" and data.scope == "approach":
+            self.sessions.clear(event.platform, event.user_id, event.chat_id)
+            await gateway.send_text(event.chat_id, "Выбор отменён.", keyboard=menu_keyboard([]))
+            return
+        if data.action == "place":
             try:
-                point = state.candidates[int(data.value or "")]
+                index = int(data.value or "")
+                if index < 0:
+                    raise ValueError
+                point = state.candidates[index]
             except (ValueError, IndexError):
                 await gateway.send_text(event.chat_id, "Вариант точки устарел. Повторите запрос.")
                 return
             if state.pending_lead is not None:
-                await self._run_profile(event, gateway, point, state.pending_lead, state.pending_run)
+                await self._run_point_product(event, gateway, state.product, point, state.pending_lead, state.pending_run)
                 return
             state.point = point
             state.step = "choose_lead"
@@ -300,9 +391,9 @@ class MessengerRouter:
             self.sessions.set(event.platform, event.user_id, event.chat_id, state)
             await self._send_lead_picker(event, gateway, state, page=0)
             return
-        if data.scope == "profile" and data.action == "lead":
+        if data.action == "lead" or (data.scope == "approach" and data.action == "pack"):
             if state.point is None:
-                await gateway.send_text(event.chat_id, "Точка выбора потеряна. Начните заново: /profile")
+                await gateway.send_text(event.chat_id, f"Точка выбора потеряна. Начните заново: /{state.product}")
                 return
             try:
                 lead = int(data.value or "")
@@ -314,11 +405,15 @@ class MessengerRouter:
                 return
             run = await self._forecast_selection_run(event, gateway, state, lead)
             if (run is None or self.sessions.get(event.platform, event.user_id, event.chat_id) is not state
-                    or state.params.get("_forecast_lead", lead) != lead):
+                    or state.params.get("_forecast_lead", lead) != lead
+                    or (data.scope == "approach" and token != _approach_token(state))):
                 return
-            await self._run_profile(event, gateway, state.point, lead, run)
+            if data.action == "pack":
+                await self.approaches.start(self, event, gateway, state.point, lead, run, pack=True)
+                return
+            await self._run_point_product(event, gateway, state.product, state.point, lead, run)
             return
-        if data.scope == "profile" and data.action == "leadpage":
+        if data.action == "leadpage" and state.point is not None:
             try:
                 page = max(0, int(data.value or "0"))
             except ValueError:
@@ -386,8 +481,8 @@ class MessengerRouter:
         leads = self.deps.leads()
         if page <= 0:
             values = [lead for lead in QUICK_LEADS if lead in leads]
-            rows = _lead_rows(values, run)
-            rows.append([UiButton("🗓️ Все сроки до +384", "callback", encode_callback("profile", "leadpage", 1))])
+            rows = _lead_rows(values, run, state)
+            rows.append([UiButton("🗓️ Все сроки до +384", "callback", _point_payload(state, "leadpage", 1))])
             page_text = "быстрые сроки"
         else:
             start = (page - 1) * LEAD_PAGE_SIZE
@@ -396,25 +491,37 @@ class MessengerRouter:
                 page = max(1, (len(leads) - 1) // LEAD_PAGE_SIZE + 1)
                 start = (page - 1) * LEAD_PAGE_SIZE
                 values = leads[start : start + LEAD_PAGE_SIZE]
-            rows = _lead_rows(values, run)
+            rows = _lead_rows(values, run, state)
             nav: list[UiButton] = []
             if page > 1:
-                nav.append(UiButton("‹", "callback", encode_callback("profile", "leadpage", page - 1)))
-            nav.append(UiButton("⚡ Быстрые", "callback", encode_callback("profile", "leadpage", 0)))
+                nav.append(UiButton("‹", "callback", _point_payload(state, "leadpage", page - 1)))
+            nav.append(UiButton("⚡ Быстрые", "callback", _point_payload(state, "leadpage", 0)))
             if start + LEAD_PAGE_SIZE < len(leads):
-                nav.append(UiButton("›", "callback", encode_callback("profile", "leadpage", page + 1)))
+                nav.append(UiButton("›", "callback", _point_payload(state, "leadpage", page + 1)))
             rows.append(nav)
             page_text = f"страница {page}"
         state.lead_page = page
         state.step = "choose_lead"
         self.sessions.set(event.platform, event.user_id, event.chat_id, state)
-        rows.append([UiButton("📍 Другая точка", "callback", encode_callback("product", "open", "profile")), home_button()])
+        if state.product == "approach":
+            if event.platform in ("telegram", "max"):
+                quick = UiButton(f"🖼 Комплект +{self.default_lead} ч", "callback",
+                                 _point_payload(state, "pack", self.default_lead))
+                rows[:0] = [*approach.launch_rows(event, state.point, self.default_lead), [quick]]
+            rows.append([approach.SETTINGS])
+        rows.append([UiButton("📍 Другая точка", "callback", encode_callback("product", "open", state.product)), home_button()])
         timing = forecast_time_lines(run, self.default_lead) if run is not None else UNVERIFIED_TIME_TEXT
         await gateway.edit_text(
             event.chat_id, status.message_id,
-            f"📈 Профиль\n📍 {getattr(state.point, 'label', 'выбранная точка')}\n{timing}\n\n🕒 Выберите срок ({page_text}, UTC):",
+            f"{product_button_label(state.product)}\n📍 {getattr(state.point, 'label', 'выбранная точка')}\n{timing}\n\n🕒 Выберите срок ({page_text}, UTC):",
             keyboard=menu_keyboard(rows),
         )
+
+    async def _run_point_product(self, event, gateway, product, point, lead, run) -> None:
+        if product == "approach":
+            await self.approaches.start(self, event, gateway, point, lead, run)
+        else:
+            await self._run_profile(event, gateway, point, lead, run)
 
     async def _run_profile(self, event: NormalizedEvent, gateway: MessengerGateway, point: Any, lead: int, run: Any | None) -> None:
         self.sessions.clear(event.platform, event.user_id, event.chat_id)
@@ -502,11 +609,25 @@ def _short_label(point: Any) -> str:
     return (" ".join(str(getattr(point, "label", point)).split())[:58] or "Точка")
 
 
-def _lead_rows(values: list[int], run=None) -> list[list[UiButton]]:
+def _approach_token(state: FlowState | None) -> str:
+    if state is None or state.product != "approach" or state.point is None:
+        return ""
+    return state.params.get("_point_token", "")
+
+
+def _point_payload(state: FlowState, action: str, value: int) -> str:
+    if state.product == "approach":
+        if "_point_token" not in state.params:
+            state.params["_point_token"] = secrets.token_hex(4)
+        return encode_callback(state.product, action, f"{state.params['_point_token']}.{value}")
+    return encode_callback(state.product, action, value)
+
+
+def _lead_rows(values: list[int], run, state: FlowState) -> list[list[UiButton]]:
     width = 2 if run is not None else 3
     return [
         [UiButton(forecast_lead_label(run, lead) if run is not None else f"+{lead}",
-                  "callback", encode_callback("profile", "lead", lead)) for lead in values[start : start + width]]
+                  "callback", _point_payload(state, "lead", lead)) for lead in values[start : start + width]]
         for start in range(0, len(values), width)
     ]
 

@@ -13,6 +13,14 @@ class Point:
 
 
 class ProductExecutorTests(unittest.TestCase):
+    def test_map_snapshot_keeps_saved_extent_and_uses_shared_default(self):
+        for params, radius in (({}, 500), ({"radius": 50}, 50), ({"radius": 100}, 100),
+                               ({"radius": 1000}, 1000)):
+            snapshot = ProductSnapshot.from_values("map", Point(), params)
+            with patch("messenger.product_executor.build_map_product_result") as builder:
+                build_snapshot_result(snapshot)
+            self.assertEqual(builder.call_args.args[5], radius)
+
     def test_profile_snapshot_never_passes_saved_run(self) -> None:
         snapshot = ProductSnapshot.from_values("profile", Point(), {"lead": 24, "run": "20260901/00"})
         self.assertNotIn("run", snapshot.params)

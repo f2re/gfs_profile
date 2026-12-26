@@ -23,6 +23,7 @@ from meteogram_plot_common import (
     THUNDER_CODES,
     TRACE_RATE_LIMIT_MM_H,
     WIND_ARROWS,
+    _add_symbol_key,
     _band,
     _base_axis,
     _combined_finite,
@@ -95,13 +96,14 @@ def _draw_precipitation(axis, x: np.ndarray, series: MeteogramSeries, tracked) -
     if trace_mask.any():
         trace_markers = axis.scatter(
             x[trace_mask],
-            np.full(int(trace_mask.sum()), 0.12),
+            np.zeros(int(trace_mask.sum())),
             marker="_",
             s=34,
             linewidths=1.6,
-            color=[classes[index][2] for index in np.flatnonzero(trace_mask)],
+            color="#397991",
+            clip_on=False,
             zorder=6,
-            label="следы <0,1 мм/ч",
+            label="следы у нуля <0,1 мм/ч",
         )
 
     axis.set_ylim(0, axis_upper)
@@ -129,6 +131,8 @@ def _draw_precipitation(axis, x: np.ndarray, series: MeteogramSeries, tracked) -
 
     daily_labels = _daily_precipitation_labels(axis, x, series, values, tracked)
     add_precipitation_diagnostics(axis, x, values)
+    if any(thunder_flags):
+        _add_symbol_key(axis, Patch(facecolor="none", edgecolor="#6a1b9a"), "гроза")
     probability_axis = None
     if series.source.ensemble:
         probability_axis = axis.twinx()
@@ -321,13 +325,9 @@ def _daily_precipitation_labels(axis, x, series, rates, tracked) -> list[Artist]
         ):
             description = "снег"
         elif maximum_rate >= 10.0:
-            description = "ливень"
+            description = "от 10 мм/ч"
         elif persistent_drizzle:
-            description = (
-                "длительные слабые осадки"
-                if series.source.ensemble
-                else "длительная морось"
-            )
+            description = "длительные слабые осадки"
         elif total < 1.0:
             description = "слабые осадки"
         elif total < 5.0:
@@ -501,21 +501,20 @@ def _draw_wind_pressure(axis, x: np.ndarray, series: MeteogramSeries, tracked) -
 
 def _wind_arrows(axis, x: np.ndarray, direction: np.ndarray) -> None:
     step = max(1, int(np.ceil(len(x) / 32)))
+    indices = [i for i in range(0, len(x), step) if np.isfinite(direction[i])]
+    if not indices:
+        return
+    # A separate row below the dates keeps arrows away from low wind speeds.
+    offset = -34
     transform = blended_transform_factory(axis.transData, axis.transAxes)
-    for index in range(0, len(x), step):
-        if not np.isfinite(direction[index]):
-            continue
+    axis.annotate(
+        "Куда дует ветер", (0, 0), xycoords=axis.transAxes, xytext=(-10, offset),
+        textcoords="offset points", ha="right", va="center", fontsize=8.5,
+    )
+    for index in indices:
         arrow = WIND_ARROWS[int(((direction[index] + 22.5) % 360) // 45)]
-        axis.text(
-            x[index],
-            0.035,
-            arrow,
-            transform=transform,
-            ha="center",
-            va="bottom",
-            fontsize=8.2,
-            color=COLORS["text"],
-            clip_on=True,
-            fontfamily="DejaVu Sans",
-            zorder=12,
+        axis.annotate(
+            arrow, (x[index], 0), xycoords=transform, xytext=(0, offset),
+            textcoords="offset points", ha="center", va="center",
+            fontsize=10.5, color=COLORS["text"], fontfamily="DejaVu Sans",
         )

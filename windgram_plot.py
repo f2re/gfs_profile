@@ -22,7 +22,7 @@ from plot_style import (
 from time_guides_plot import draw_utc_day_guides
 from windgram_product import WindgramData, normalize_windgram_param, windgram_matrices
 from wind_visual import (add_direction_symbol, wind_speed_label, wind_palette, contrasting_ink, wind_flow_unit, draw_wind_scale)
-from product_visual_style import PAPER, INK, MUTED, MISSING, DIVIDER
+from product_visual_style import PAPER, INK, MUTED, MISSING, DIVIDER, GROUND, GROUND_TINT
 from time_blocks import utc_day_blocks
 from forecast_presentation import forecast_run_label
 
@@ -37,9 +37,9 @@ PARAM_COLORBAR_LABELS = {
     "rh": "Относительная влажность RH, %",
 }
 PARAM_FOOTERS = {
-    "wind": "Цвет и число — скорость ветра V, м/с; стрелка показывает направление переноса воздуха.",
-    "temp": "Цвет и число — температура T, °C; стрелка показывает направление переноса воздуха.",
-    "rh": "Цвет и число — относительная влажность RH, %; стрелка показывает направление переноса воздуха.",
+    "wind": "скорость ветра, м/с",
+    "temp": "температура, °C",
+    "rh": "влажность, %",
 }
 
 
@@ -138,6 +138,47 @@ def _param_matrix_and_style(data: WindgramData, param: str):
     return speed, direction, cmap, norm
 
 
+def _ground_cells(data: WindgramData) -> set[tuple[int, int]]:
+    """Never infer terrain from missing values or a pressure threshold."""
+    return {
+        (cell.pressure_hpa, cell.lead_hour)
+        for cell in data.cells if getattr(cell, "level_status", None) == "below_ground"
+    }
+
+
+def _draw_empty_cell(ax, x, y, *, ground: bool, mobile: bool) -> None:
+    from matplotlib.patches import Rectangle
+    width, height = (.96, .92) if mobile else (1., 1.)
+    ax.add_patch(Rectangle(
+        (x - width / 2, y - height / 2), width, height,
+        facecolor=GROUND_TINT if ground else MISSING, edgecolor=PAPER, lw=.6,
+    ))
+    ax.text(
+        x, y, "×" if ground else "—", ha="center", va="center",
+        fontsize=14 if mobile else 11, weight="bold", color=GROUND if ground else MUTED,
+    )
+
+
+def _draw_status_key(fig, *, has_ground: bool, mobile: bool) -> None:
+    y = .114 if mobile else .071
+    size = 10.8 if mobile else 10
+    # The ground label is longer than the missing-data label. Centre the pair.
+    split = .5 + .9 / fig.get_figwidth()
+    missing_x = .045 if mobile else .5
+    if has_ground:
+        missing_x = .70 if mobile else split + .01
+        fig.text(
+            .045 if mobile else split - .01, y, "×  Земля · уровень ниже поверхности",
+            ha="left" if mobile else "right", va="center", fontsize=size,
+            weight="bold", color=GROUND, bbox=dict(fc=GROUND_TINT, ec="none", pad=3),
+        )
+    fig.text(
+        missing_x, y, "—  нет данных", ha="left" if mobile or has_ground else "center",
+        va="center", fontsize=size, weight="bold", color=MUTED,
+        bbox=dict(fc=MISSING, ec="none", pad=3),
+    )
+
+
 def _write_short_windgram(data, selected_param):
     """Phone-first pressure grid; all source levels and leads retained."""
     import matplotlib
@@ -148,7 +189,7 @@ def _write_short_windgram(data, selected_param):
     values,directions,cmap,norm=_param_matrix_and_style(data,selected_param)
     speed=windgram_matrices(data)[0]
     levels=list(reversed(data.levels_hpa))
-    status={(c.pressure_hpa,c.lead_hour):getattr(c,"level_status","unknown") for c in data.cells}
+    ground_cells = _ground_cells(data)
     height_labels=_height_labels_by_level(data)
     n=len(data.leads); nr=len(levels)
     fig=plt.figure(figsize=(5.8,max(7.4,2.0+nr*.52)),dpi=200,facecolor=PAPER)
@@ -156,7 +197,7 @@ def _write_short_windgram(data, selected_param):
     path=Path(f.name); f.close()
     try:
         heading={"wind":"ВЕТЕР","temp":"ТЕМПЕРАТУРА","rh":"ВЛАЖНОСТЬ"}[selected_param]
-        fig.text(.045,.978,heading+" × ДАВЛЕНИЕ",fontsize=13,weight="bold",color=MUTED,va="top")
+        fig.text(.045,.978,heading+" ПО УРОВНЯМ",fontsize=13,weight="bold",color=MUTED,va="top")
         if selected_param=="wind":
             scale_ax=fig.add_axes([.55,.957,.42,.021]); scale_ax.set_axis_off()
             draw_wind_scale(scale_ax,start=0.,end=1.,bottom=.03,height=.24,label_y=.32)
@@ -186,21 +227,20 @@ def _write_short_windgram(data, selected_param):
             ax.text(-.59,y+.20,zlabel,ha="right",va="center",fontsize=10.2,color=MUTED)
             for x,lead in enumerate(data.leads):
                 value=values[src,x]
-                bg=cmap(norm(value)) if np.isfinite(value) else MISSING
-                ax.add_patch(Rectangle((x-.48,y-.46),.96,.92,facecolor=bg,edgecolor=PAPER,lw=.6))
-                if not np.isfinite(value):
-                    txt="×" if status.get((p,lead))=="below_ground" else "—"
-                    ax.text(x,y,txt,ha="center",va="center",fontsize=13,color=MUTED)
+                ground = (p, lead) in ground_cells
+                if ground or not np.isfinite(value):
+                    _draw_empty_cell(ax, x, y, ground=ground, mobile=True)
                     continue
+                bg=cmap(norm(value))
+                ax.add_patch(Rectangle((x-.48,y-.46),.96,.92,facecolor=bg,edgecolor=PAPER,lw=.6))
                 ink=contrasting_ink(bg)
                 number=wind_speed_label(value) if selected_param=="wind" else _format_cell_value(value,selected_param)
                 ax.text(x,y+.24,number,ha="center",va="center",fontsize=13.7,color=ink,weight="bold")
-                add_direction_symbol(ax,x,y-.22,speed[src,x],directions[src,x],size=17.3,color=ink)
-        unit={"wind":"м/с","temp":"°C","rh":"%"}[selected_param]
-        fig.text(.045,.108,f"Число — {unit} · Север ↑ · стрелка — перенос по карте.",fontsize=10.8,color=INK)
-        fig.text(.045,.081,"○ штиль · ? направление н/д · — нет данных.",fontsize=10.6,color=INK)
-        fig.text(.045,.054,"× под рельефом · Zgср — средняя высота над морем.",fontsize=10.2,color=INK)
-        fig.text(.045,.021,"Время UTC (МСК = UTC + 3 ч) · подробнее: /help",fontsize=10.2,color=MUTED)
+                add_direction_symbol(ax,x,y-.22,speed[src,x],directions[src,x],size=13.5,color=ink)
+        _draw_status_key(fig, has_ground=bool(ground_cells), mobile=True)
+        fig.text(.045,.078,f"Число — {PARAM_FOOTERS[selected_param]} · стрелка — куда дует ветер",fontsize=10.6,color=INK)
+        fig.text(.045,.052,"Север ↑ · ○ штиль · ? направление неизвестно",fontsize=10.6,color=INK)
+        fig.text(.045,.021,"Zgср — средняя высота над морем · МСК = UTC + 3 ч",fontsize=10.2,color=MUTED)
         fig.savefig(path,dpi=200,facecolor=PAPER)
         return path
     except Exception:
@@ -229,8 +269,7 @@ def write_windgram_png(data: WindgramData, param: str | None = None) -> Path:
     direction_plot = direction[::-1, :]
     speed_plot = windgram_matrices(data)[0][::-1, :]
     n_levels, n_leads = value_plot.shape
-    statuses = {(cell.pressure_hpa, cell.lead_hour): getattr(cell, "level_status", "unknown") for cell in data.cells}
-    native_gfs = data.model_label.startswith("GFS")
+    ground_cells = _ground_cells(data)
 
     cell_width = 0.64 if n_leads <= 25 else 0.43
     fig_width = max(7.8 if n_leads <= 8 else 12.0, n_leads * cell_width)
@@ -250,9 +289,9 @@ def write_windgram_png(data: WindgramData, param: str | None = None) -> Path:
         ax.set_yticks(range(n_levels))
         ax.set_yticklabels([height_labels[level] for level in levels_top_down], fontsize=9.5)
         ax.set_xlabel("Срок прогноза и UTC-время")
-        ax.set_ylabel("Изобарический уровень p, гПа / средняя Zg MSL по срокам, км")
+        ax.set_ylabel("Давление, гПа / средняя высота над морем, км")
         ax.set_title(
-            f"{data.location_name or 'Точка'} · {PARAM_TITLES[selected_param]} · срок × уровень\n"
+            f"{data.location_name or 'Точка'} · {PARAM_TITLES[selected_param]} по уровням\n"
             f"{forecast_run_label(data.run,model=data.model_label)} · "
             f"+{data.leads[0]}…+{data.leads[-1]} ч от расчёта · узел {data.grid_lat:.2f}, {data.grid_lon:.2f}",
             fontsize=10.5,
@@ -276,10 +315,9 @@ def write_windgram_png(data: WindgramData, param: str | None = None) -> Path:
             for x in range(n_leads):
                 value = value_plot[y, x]
                 wind_dir = direction_plot[y, x]
-                if not math.isfinite(value):
-                    if native_gfs:
-                        status = statuses.get((levels_top_down[y], data.leads[x]), "unknown")
-                        ax.text(x, y, "×" if status == "below_ground" else "—", ha="center", va="center", fontsize=9, color=METEO.axis_text)
+                ground = (levels_top_down[y], data.leads[x]) in ground_cells
+                if ground or not math.isfinite(value):
+                    _draw_empty_cell(ax, x, y, ground=ground, mobile=False)
                     continue
                 _annotate_cell(ax,x,y,float(value),float(wind_dir),n_leads,selected_param,
                                wind_speed=speed_plot[y,x],background=cmap(norm(value)))
@@ -294,14 +332,15 @@ def write_windgram_png(data: WindgramData, param: str | None = None) -> Path:
         colorbar.outline.set_edgecolor(METEO.spine)
         colorbar.outline.set_linewidth(0.8)
 
+        _draw_status_key(fig, has_ground=bool(ground_cells), mobile=False)
         add_footer(
             fig,
-            ("GFS data" if data.model_label.startswith("GFS") else f"{data.model_label} data")
-            + f" · {PARAM_FOOTERS[selected_param]}\nСевер ↑, стрелки — горизонтальный перенос; ○ штиль, ?/— н/д. Zgср — средняя Zg MSL."
-            + ("\n× — под модельным рельефом; — нет данных" if native_gfs else ""),
+            ("GFS data" if data.model_label.startswith("GFS") else data.model_label)
+            + f" · Цвет и число — {PARAM_FOOTERS[selected_param]} · стрелка — куда дует ветер"
+            + "\nСевер ↑ · ○ штиль · ? направление неизвестно · Zgср — средняя высота над морем",
             y=0.012,
         )
-        fig.tight_layout(rect=(0, 0.10 if native_gfs else 0.08, 1, 1))
+        fig.tight_layout(rect=(0, 0.10, 1, 1))
         fig.savefig(out_path, dpi=180, bbox_inches="tight")
     except Exception:
         out_path.unlink(missing_ok=True)

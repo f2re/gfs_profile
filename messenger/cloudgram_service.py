@@ -18,7 +18,8 @@ from cloudgram_product import (
     build_cloudgram_data,
     cloudgram_leads,
 )
-from cloudgram_render import write_cloudgram_png
+from cloudgram_render import WIDE_RENDER_VERSION, write_cloudgram_png
+from cloudgram_mobile import MOBILE_MAX_COLUMNS, RENDER_VERSION
 from gfs_core import GfsProfileError, GfsRun, latest_available_run_for_lead
 from forecast_presentation import forecast_run_label, forecast_valid_range_label, lead_range_label, with_location_name, missing_fields_label
 from route_data_quality import surface_data_quality
@@ -250,7 +251,8 @@ def build_cloudgram_product_result(
             "missing_fields": list(data.missing_fields),
             "precip_interval_hours": [getattr(cell,"precip_interval_hours",None) for cell in data.cells],
             "precip_source": [getattr(cell,"precip_source","accumulation") for cell in data.cells],
-            "render_version": "cloudgram_mobile_ru_v2" if 1 <= len(data.cells) <= 6 else "cloudgram_wide_ru_v2",
+            "render_version": RENDER_VERSION if len(data.cells) <= MOBILE_MAX_COLUMNS else WIDE_RENDER_VERSION,
+            "cloud_averages_hours": [dict(getattr(c, "cloud_averages", ())) for c in data.cells],
         }
         return CommonProductResult(
             product="cloudgram",

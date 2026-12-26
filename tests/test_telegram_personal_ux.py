@@ -104,6 +104,19 @@ class TelegramPersonalUxTests(unittest.TestCase):
         )
         self.assertEqual(params, {"from": 0, "to": 120, "time_step": 6, "mode": "simple"})
 
+    def test_map_saved_extent_survives_request_memory_and_command_repeat(self):
+        from messenger.map_service import parse_map_input
+        for radius in (50, 100, 750, 1000, 125.5):
+            with self.subTest(radius=radius):
+                params = _params_from_request("map", f"/map Москва +24 radius={radius}", 24, 24)
+                self.assertEqual(params["radius"], radius)
+                options = _map_command_options(params, "Москва")
+                restored = parse_map_input("Москва " + options)
+                self.assertEqual(restored.radius_km, radius)
+                switched = _switch_map_mode(dict(params, product="map"), "gif")
+                returned = _switch_map_mode(switched, "single")
+                self.assertEqual(returned["radius"], radius)
+
 
 if __name__ == "__main__":
     unittest.main()
