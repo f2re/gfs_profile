@@ -85,9 +85,9 @@ def _track(track):
 
 
 def _time_rows(rows, prefs=None):
-    from approach_matrix import LABEL, detail
+    from approach_matrix import LABEL, detail, sector_direction
     return [dict(sector=int(r["sector"]), height=int(r["height"]), status=r["status"],
-                 label=LABEL[r["status"]], detail=detail(r, prefs),
+                 label=LABEL[r["status"]], detail=detail(r, prefs), direction=sector_direction(r["sector"]),
                  code=r["code"], reason=r["reason"], selected=bool(r["selected"]),
                  focus=bool(r["focus"]), km=None if r["km"] is None else int(r["km"]),
                  track=_track(r["track"])) for r in rows]
@@ -653,12 +653,12 @@ const statuses={
 const matrix=el('time-grid'),slider=el('time-step'),chart=el('time-section');
 const cells=new Map(), columns=[],levels=[];
 const rows=data.rows,byKey=new Map(rows.map(r=>[r.sector*10000+r.height,r]));
-const label=r=>'Сектор № '+num(r.sector-1)+' · '+az(r.sector-1)+' · '+r.height+' м';
+const label=r=>'Сектор № '+num(r.sector-1)+' · '+r.direction+' '+az(r.sector-1)+' · '+r.height+' м';
 const clock=(t,j,date=false)=>{
  const iso=new Date(t.start+t.elapsed[j]*1000).toISOString();
  return date?iso.slice(8,10)+'.'+iso.slice(5,7)+' '+iso.slice(11,19):iso.slice(11,16)
 };
-const explanation=r=>[r.label,r.detail,r.reason.includes(', ')?'Все причины — '+r.reason:''].filter(Boolean).join(' · ');
+const explanation=r=>[r.label,r.detail,r.reason.includes(', ')?(r.status==='yellow'?'На всём пути — ':'По всем вариантам — ')+r.reason:''].filter(Boolean).join(' · ');
 let active,t,cloud,flags,base,q;
 el('time-help').textContent=data.timing||'';
 for(const [name,color] of Object.values(statuses))swatch(el('time-key'),name,color);
@@ -694,7 +694,7 @@ function select(r){
  el('time-summary').style.borderColor=color;
  el('time-profile').hidden=!t;info.replaceChildren();
  if(!t){
-  metric(info,'Начальный сектор',num(r.sector-1)+' · '+az(r.sector-1));
+  metric(info,'Начальный сектор',num(r.sector-1)+' · '+r.direction+' '+az(r.sector-1));
   metric(info,'Высота на старте',r.height+' м над землёй');
   const p=document.createElement('p');p.className='hint';
   p.textContent='На карте выделен начальный сектор.'+(r.km===null?'':' Кольцо отмечает ближнюю границу участка по удалению. Азимут явления не определён.');

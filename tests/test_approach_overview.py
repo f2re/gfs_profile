@@ -38,8 +38,8 @@ class OverviewTests(unittest.TestCase):
         self.assertGreater(lines[0].get_xdata()[2], 0)
         self.assertEqual(len(ax.collections[0].get_segments()), 2)
         labels = [t.get_text() for t in ax.texts]
-        self.assertIn("01 · 000°\n1500 м", labels)
-        self.assertIn("12 · 330°\n3000 м", labels)
+        self.assertIn("01 · 000°\nС · 1500 м", labels)
+        self.assertIn("12 · 330°\nССЗ · 3000 м", labels)
         self.assertEqual(labels.count("Лёд"), 10)
         self.assertEqual(labels.count("?"), 1)
 
