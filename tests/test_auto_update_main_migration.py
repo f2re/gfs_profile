@@ -102,6 +102,37 @@ class DeploymentFixture:
 
 
 class MainMigrationTests(unittest.TestCase):
+    def test_pending_mini_retries_only_https_without_redeploy(self):
+        with tempfile.TemporaryDirectory() as raw:
+            f = DeploymentFixture(Path(raw))
+            f.publish("main", "deploy_mini_app.sh",
+                      'echo attempt >> "$TEST_DEPLOY_LOG.mini"\n'
+                      'if [[ -f "$1/ready" ]]; then echo telegram,max; else echo pending; fi\n')
+            f.update()
+            orig = f.log.read_text()
+            state = f.install / ".install-state"
+            original = state.read_text()
+            state.write_text(original+"mini_app=pending\n")
+            (f.install/".env").touch()
+            if os.getgid() == 0:
+                # Fake only the group lookup. The stub helper never invokes runuser.
+                tools = f.root/"bin"
+                tools.mkdir()
+                stat = tools/"stat"
+                stat.write_text('#!/bin/bash\nif [[ "$2" == %G ]]; then echo gfsbot; else exec /usr/bin/stat "$@"; fi\n')
+                stat.chmod(0o755)
+                f.env["PATH"] = str(tools)+":"+os.environ["PATH"]
+            f.update()
+            (f.install/"ready").touch()
+            f.update()
+            attempts = Path(str(f.log)+".mini")
+            self.assertEqual(attempts.read_text().splitlines(), ["attempt"])
+            f.update("--force")
+            self.assertEqual(state.read_text(), original+"mini_app=telegram,max\n")
+            f.update("--force")
+            self.assertEqual(attempts.read_text().splitlines(), ["attempt", "attempt"])
+            self.assertEqual(f.log.read_text(), orig)
+
     def test_legacy_timer_migrates_only_after_merge_and_then_tracks_main(self):
         with tempfile.TemporaryDirectory() as raw:
             f = DeploymentFixture(Path(raw))

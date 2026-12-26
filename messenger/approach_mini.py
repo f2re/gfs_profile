@@ -19,7 +19,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 
 from approach_settings import HAZARDS, LIMITS, operator_settings
 from gfs_core import GfsProfileError
-from .mini_launch import launch_config
+from .mini_launch import public_base
 from .platform_config import max_status, telegram_status
 
 LOG = logging.getLogger(__name__)
@@ -33,7 +33,7 @@ TTL = 900
 
 def identify(platform, raw):
     """Accept only the signed user of this platform. Never take an ID from the request body."""
-    if not launch_config(platform) or not (telegram_status() if platform == "telegram" else max_status()).ready:
+    if platform not in BRIDGES or not public_base() or not (telegram_status() if platform == "telegram" else max_status()).ready:
         raise HTTPException(404, "Mini App не подключено.")
     token = ((os.getenv("TELEGRAM_BOT_TOKEN") or os.getenv("BOT_TOKEN")) if platform == "telegram"
              else os.getenv("MAX_BOT_TOKEN"))
@@ -95,18 +95,19 @@ class MiniApp:
     def __init__(self, router):
         self.router = router
         self.jobs = {}
+        self.instance = secrets.token_hex(16)
         self.api = APIRouter(prefix="/mini/approach", include_in_schema=False)
         self.api.add_api_route("/{platform}", self.page, methods=["GET"])
         self.api.add_api_route("/{platform}/{action}", self.handle, methods=["POST"])
 
     async def page(self, platform: str):
         from approach_viewer import SECTION_JS
-        if platform not in BRIDGES or not launch_config(platform):
+        if platform not in BRIDGES or not public_base():
             raise HTTPException(404)
         html = (FILES/"index.html").read_text().replace("@bridge@", BRIDGES[platform])
         html = html.replace("@style@", (FILES/"app.css").read_text())
         html = html.replace("@script@", SECTION_JS.read_text()+"\n"+(FILES/"app.js").read_text())
-        return HTMLResponse(html, headers={**HEADERS, "Content-Security-Policy":
+        return HTMLResponse(html, headers={**HEADERS, "X-GFS-Mini-Instance": self.instance, "Content-Security-Policy":
             "default-src 'none'; base-uri 'none'; form-action 'none'; img-src data:; connect-src 'self'; "
             "style-src 'unsafe-inline'; script-src 'unsafe-inline' "+BRIDGES[platform].split("?")[0]})
 

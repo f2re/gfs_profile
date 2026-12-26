@@ -4,6 +4,7 @@ import asyncio
 from pathlib import Path
 from typing import Any
 
+from messenger.errors import PlatformPermanentError
 from messenger.contracts import NormalizedEvent, PlatformMessage, UiKeyboard
 
 from .client import MaxApiClient
@@ -41,6 +42,21 @@ def _message_id(payload: dict[str, Any]) -> str:
     return str(value or "")
 
 
+async def _write_text(method, target, body, keyboard):
+    try:
+        return await asyncio.to_thread(method, target, body)
+    except PlatformPermanentError as exc:
+        # MAX can reject open_app before the partner has bound a URL. A
+        # rejected keyboard must not hide lead selection or the image pack.
+        if not keyboard or not str(exc).startswith("MAX HTTP 400:") or not any(
+                b.action == "mini_app" for row in keyboard.rows for b in row):
+            raise
+        fallback = UiKeyboard.from_rows([[b for b in row if b.action != "mini_app"] for row in keyboard.rows])
+        plain = dict(body)
+        plain["attachments"] = [item for item in [_keyboard_attachment(fallback)] if item]
+        return await asyncio.to_thread(method, target, plain)
+
+
 class MaxGateway:
     platform = "max"
 
@@ -54,7 +70,7 @@ class MaxGateway:
         attachment = _keyboard_attachment(keyboard)
         if attachment:
             body["attachments"] = [attachment]
-        payload = await asyncio.to_thread(self.client.send_message, chat_id, body)
+        payload = await _write_text(self.client.send_message, chat_id, body, keyboard)
         return PlatformMessage(self.platform, chat_id, _message_id(payload))
 
     async def edit_text(self, chat_id: str, message_id: str, text: str, *, keyboard: UiKeyboard | None = None, parse_mode: str | None = None) -> PlatformMessage:
@@ -64,7 +80,7 @@ class MaxGateway:
         attachment = _keyboard_attachment(keyboard)
         if attachment:
             body["attachments"] = [attachment]
-        await asyncio.to_thread(self.client.edit_message, message_id, body)
+        await _write_text(self.client.edit_message, message_id, body, keyboard)
         return PlatformMessage(self.platform, chat_id, str(message_id))
 
     async def _send_uploaded(self, chat_id: str, path: Path, media_type: str, caption: str) -> PlatformMessage:

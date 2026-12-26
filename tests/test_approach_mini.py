@@ -1,14 +1,16 @@
+from contextlib import ExitStack
 import asyncio
 import base64
 import gzip
 import hmac
 import json
 import os
+from pathlib import Path
 import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import urlencode
 
 import httpx
@@ -18,7 +20,7 @@ from approach_settings import operator_settings
 from geocode import GeoPoint
 from messenger.approach_mini import MiniApp
 from messenger.contracts import NormalizedEvent, UiKeyboard
-from messenger.max.gateway import _keyboard_attachment
+from messenger.max.gateway import MaxGateway, _keyboard_attachment
 from messenger.mini_launch import launch_rows
 from messenger.router import MessengerRouter, RouterDependencies
 from telegram_icing import telegram_markup
@@ -35,8 +37,12 @@ def signed(platform, user=77, age=0, context=""):
 
 class MiniTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        tmp = self.enterContext(tempfile.TemporaryDirectory())
-        self.enterContext(patch.dict(os.environ, dict(
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        tmp = self.stack.enter_context(tempfile.TemporaryDirectory())
+        self.stack.enter_context(patch("messenger.mini_launch.STATE", Path(tmp)/"receipt"))
+        self.stack.enter_context(patch.dict(os.environ, dict(
+            APPROACH_MINI_MODE="auto", MESSENGER_RUNTIME_ENABLED="1",
             MESSENGER_PREFERENCES_DB=tmp+"/prefs.db", APPROACH_MINI_URL="https://example.org/mini/approach",
             TELEGRAM_ENABLED="1", MAX_ENABLED="1", TELEGRAM_BOT_TOKEN="telegram-test", MAX_BOT_TOKEN="max-test",
             MAX_WEBHOOK_SECRET="secret", MAX_WEBHOOK_URL="https://example.org/hooks/max",
@@ -47,8 +53,9 @@ class MiniTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.mini.shutdown)
         app = FastAPI()
         app.include_router(self.mini.api)
-        self.client = await self.enterAsyncContext(httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="https://example.org/mini/approach/"))
+        self.client = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="https://example.org/mini/approach/")
+        self.addAsyncCleanup(self.client.aclose)
 
     async def post(self, platform, action, auth=None, **params):
         data = dict(initData=signed(platform) if auth is None else auth, **params)
@@ -81,6 +88,22 @@ class MiniTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(launch_rows(event))
             self.assertEqual((await self.client.get("max")).status_code, 404)
             self.assertEqual((await self.post("telegram", "init")).status_code, 404)
+
+    async def test_max_rejected_open_app_keeps_pack_without_duplicate_on_timeout(self):
+        from messenger.contracts import UiButton
+        from messenger.errors import PlatformPermanentError, PlatformTemporaryError
+        event = NormalizedEvent("max", "x", "CALLBACK", "77", "user:77")
+        keyboard = UiKeyboard.from_rows(launch_rows(event, self.point)+[[UiButton("PNG", "callback", "pack")]])
+        client = Mock()
+        client.edit_message.side_effect = [PlatformPermanentError("MAX HTTP 400: invalid button"), {}]
+        gateway = MaxGateway(client)
+        await gateway.edit_text("user:77", "34", "Выбор", keyboard=keyboard)
+        buttons = client.edit_message.call_args.args[1]["attachments"][0]["payload"]["buttons"]
+        self.assertEqual([[b["type"] for b in r] for r in buttons], [["callback"]])
+        client.send_message.side_effect = PlatformTemporaryError("timeout")
+        with self.assertRaises(PlatformTemporaryError):
+            await gateway.send_text("user:77", "Выбор", keyboard=keyboard)
+        self.assertEqual(client.send_message.call_count, 1)
 
     async def test_identity_and_size(self):
         for pf in ("max", "telegram"):

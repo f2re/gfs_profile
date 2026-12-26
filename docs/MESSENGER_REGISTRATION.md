@@ -33,7 +33,9 @@ https://bot.example.ru/webhooks/max
 https://bot.example.ru/webhooks/vk
 ```
 
-Пример Nginx:
+Установка и deploy [автоматически проверяют Mini App и настраивают nginx](../DEPLOY.md#mini-app). Для примера выше однократно привяжите `https://bot.example.ru/mini/approach/max` в настройках бота MAX. Telegram использует путь `/mini/approach/telegram`. При наличии рабочего HTTPS-прокси и корректных ответов проверка ничего не меняет.
+
+Пример конфигурации вебхуков
 
 ```nginx
 server {

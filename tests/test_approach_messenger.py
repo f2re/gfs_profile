@@ -1,4 +1,5 @@
 """Approach product through the full router and native Telegram transport."""
+from contextlib import ExitStack
 import asyncio
 import os
 import threading
@@ -26,15 +27,17 @@ import telegram_approach
 
 class ApproachMessengerTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         db = Path(self.tmp.name) / "prefs.db"
-        self.enterContext(patch.dict(os.environ, {"MESSENGER_PREFERENCES_DB": str(db)}))
+        self.stack.enter_context(patch.dict(os.environ, {"MESSENGER_PREFERENCES_DB": str(db), "APPROACH_MINI_MODE":"off"}))
         self.run = GfsRun("20261118", "00")
         self.router = ScheduleMessengerRouter(
             RouterDependencies(geocode=self.geocode, latest_run_for_lead=lambda lead: self.run),
             recipes=UserRecipeStore(db), progress_interval_seconds=0.25)
-        self.build = self.enterContext(patch("approach_product.build_approach",
+        self.build = self.stack.enter_context(patch("approach_product.build_approach",
                                             return_value=ApproachResult("готово", b"map", b"sections", b"csv", b"zip")))
         self.addAsyncCleanup(self.router.approaches.shutdown)
 
@@ -276,7 +279,7 @@ class ApproachMessengerTests(unittest.IsolatedAsyncioTestCase):
         bot = AsyncMock()
         bot.send_message.return_value = SimpleNamespace(message_id=30)
         context = SimpleNamespace(user_data={}, bot=bot)
-        self.enterContext(patch.object(telegram_approach, "_ROUTER", self.router))
+        self.stack.enter_context(patch.object(telegram_approach, "_ROUTER", self.router))
 
         async def dispatch(text=None, payload=None):
             update = SimpleNamespace(update_id=1, effective_chat=SimpleNamespace(id=7),

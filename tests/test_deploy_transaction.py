@@ -151,6 +151,22 @@ main
         self.assertEqual(state["installed_at"], "2026-01-01T00:00:00Z")
         self.assertEqual(list(self.install.glob(".install-state.*")), [])
 
+    def test_upgrade_verifies_proxy_after_ready_and_before_menu(self):
+        with (self.install/".env").open("a") as f:
+            f.write("MAX_WEBHOOK_URL=https://bot.example.org/webhooks/max\n")
+        (self.base/"deploy_mini_app.sh").write_text(
+            'echo mini >> "$TEST_TRACE"\n[[ "$TEST_FAIL_PHASE" != mini ]] || exit 4\necho telegram,max\n')
+        result = self.deploy()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("ready mini commands webhooks", " ".join(self.events()))
+        self.assertEqual(self.values()["mini_app"], "telegram,max")
+        result = self.deploy(fail_phase="mini")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("commands", self.events())
+        self.assertEqual(self.state.read_text(), self.previous_state)
+        self.assertEqual(self.deploy("--no-restart").returncode, 0)
+        self.assertNotIn("mini", self.events())
+
     def test_pre_restart_failure_keeps_confirmed_revision_and_process(self) -> None:
         for phase in ("tests", "preflight"):
             with self.subTest(phase=phase):
@@ -259,6 +275,7 @@ run_with_env() {
 }
 start_service
 wait_runtime_ready
+configure_mini_app
 register_commands
 register_webhooks
 write_state
@@ -289,6 +306,16 @@ write_state
         self.assertEqual(state["source_rev"], NEW_REV)
         self.assertEqual(state["deploy_status"], "complete")
 
+    def test_fresh_install_sets_up_mini_before_registration(self):
+        with (self.install/".env").open("a") as f:
+            f.write("APPROACH_MINI_URL=https://bot.example.org/mini/approach\n")
+        (self.base/"deploy_mini_app.sh").write_text(
+            'echo mini >> "$TEST_TRACE"\n[[ "$3" == --install ]] || exit 1\necho telegram\n')
+        result = self.install_run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("ready\nmini\ncommands\nwebhooks", self.trace.read_text())
+        self.assertIn("mini_app=telegram\n", self.state.read_text())
+
     def test_menu_failure_keeps_previous_state_and_does_not_register_webhooks(self) -> None:
         result = self.install_run(fail_phase="commands")
         self.assertNotEqual(result.returncode, 0)
@@ -311,6 +338,40 @@ write_state
 
 
 class EnvironmentCommandTests(unittest.TestCase):
+    def test_install_and_upgrade_source_template_and_preserve_settings(self):
+        sample = (ROOT/".env.telegram.example").read_text()
+        for name, configure in (("install_telegram_bot.sh", "configure_env"),
+                                ("deploy_telegram_bot.sh", "ensure_runtime_config")):
+            with self.subTest(script=name), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                env_file = base/".env"
+                env_file.write_text(sample.replace('"Liberation Sans"', 'Liberation Sans')+
+                                    "\nOPERATOR_NOTE=keep\n")
+                source = (ROOT/name).read_text().rsplit('\nmain "$@"', 1)[0]
+                script = base/"test.sh"
+                script.write_text('id() { echo 0; }\n'+source+"""
+run_root() { "$@"; }
+install() { command cp "${@: -2}"; }
+chown() { :; }
+""" + configure + """
+set -a
+source "$ENV_FILE"
+test "$METEOGRAM_REPORT_FONT" = 'Liberation Sans'
+test "$OPERATOR_NOTE" = keep
+test "$MAX_MINI_BOT_USERNAME" = FixtureBot
+test "$APPROACH_MINI_MODE" = external
+test "$APPROACH_MINI_URL" = https://bot.example.org/mini/approach
+""")
+                settings = dict(PATH=os.environ["PATH"], INSTALL_DIR=tmp, TMPDIR=tmp,
+                                GEOCODER_PROVIDERS="local", TELEGRAM_BOT_TOKEN="fake",
+                                APPROACH_MINI_MODE="external", MAX_MINI_BOT_USERNAME="FixtureBot",
+                                APPROACH_MINI_URL="https://bot.example.org/mini/approach")
+                result = subprocess.run(["bash",str(script),"--yes"],cwd=base,env=settings,
+                                        capture_output=True,text=True,timeout=15)
+                self.assertEqual(result.returncode,0,result.stderr)
+        subprocess.run(["bash","-ec",'source "$1"; test "$METEOGRAM_REPORT_FONT" = "Liberation Sans"',
+                        "_",str(ROOT/".env.telegram.example")],check=True)
+
     def test_invalid_env_or_workdir_cannot_fall_through_to_registration(self) -> None:
         scripts = (
             ("deploy_telegram_bot.sh", "run_with_env"),
