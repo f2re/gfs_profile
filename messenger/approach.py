@@ -1,0 +1,180 @@
+"""Shared controls and nonblocking delivery for the approach map and sections."""
+from __future__ import annotations
+
+import asyncio
+import logging
+from dataclasses import dataclass
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event
+
+from gfs_core import GfsProfileError
+
+from .callback_codec import encode_callback
+from .contracts import MessengerGateway, NormalizedEvent, UiButton, UiKeyboard
+
+LOG = logging.getLogger(__name__)
+RADII_KM = ("100", "200", "300", "500")
+SETTINGS_LABEL = "⚙️ Дальность и критерии"
+OPEN = encode_callback("product", "open", "approach")
+SETTINGS = UiButton(SETTINGS_LABEL, "callback", encode_callback("approach", "settings"))
+HOME = UiButton("🏠 Меню", "callback", encode_callback("flow", "home"))
+NEW_POINT = UiButton("📍 Другая точка", "callback", OPEN)
+RESULT_KEYS = UiKeyboard.from_rows([[NEW_POINT, SETTINGS], [HOME]])
+CANCEL_KEYS = UiKeyboard.from_rows([[UiButton("✖️ Остановить", "callback", encode_callback("approach", "cancel"))]])
+
+
+async def show_settings(event: NormalizedEvent, gateway: MessengerGateway, argument: str = "", *,
+                        point_token: str = "") -> None:
+    from approach_settings import settings_text
+
+    try:
+        text = await asyncio.to_thread(settings_text, event.platform, event.user_id, argument)
+    except ValueError as exc:
+        text = str(exc)
+    except Exception:
+        LOG.exception("Approach preferences unavailable")
+        text = "Настройки подлёта временно недоступны. Повторите /approach_settings."
+    presets = [UiButton(f"{v} км", "callback", encode_callback("approach", "radius", v))
+               for v in RADII_KM]
+    back = (UiButton("🕒 К выбору срока", "callback", encode_callback("approach", "leadpage", f"{point_token}.0"))
+            if point_token else UiButton("🧭 Направления подлёта", "callback", OPEN))
+    keyboard = UiKeyboard.from_rows([presets[:2], presets[2:], [back, HOME]])
+    if event.event_type == "CALLBACK" and event.message_id and argument:
+        try:
+            await gateway.edit_text(event.chat_id, event.message_id, text, keyboard=keyboard)
+        except Exception:
+            # Telegram may reject an identical card on a second press.
+            LOG.debug("Settings card refresh skipped", exc_info=True)
+    else:
+        await gateway.send_text(event.chat_id, text, keyboard=keyboard)
+
+
+@dataclass
+class _Job:
+    cancel: Event
+    text: str
+    status_id: str = ""
+    task: asyncio.Task | None = None
+
+
+class ApproachJobs:
+    """One job per user and chat. Keep the shared GFS slot until the worker exits."""
+
+    def __init__(self):
+        self.jobs: dict[tuple[str, str, str], _Job] = {}
+
+    @staticmethod
+    def key(event):
+        return event.platform, event.user_id, event.chat_id
+
+    def active(self, event):
+        return self.key(event) in self.jobs
+
+    async def control(self, event, gateway, command):
+        job = self.jobs.get(self.key(event))
+        if job is None:
+            await gateway.send_text(event.chat_id, "Сейчас расчёта нет. Откройте /approach.")
+            return
+        if command == "cancel":
+            job.cancel.set()
+            job.text = "Останавливаю расчёт направлений подлёта…"
+        if job.status_id:
+            try:
+                await gateway.edit_text(event.chat_id, job.status_id, job.text,
+                                        keyboard=None if job.cancel.is_set() else CANCEL_KEYS)
+            except Exception:
+                # An unchanged status can be rejected by the platform.
+                await gateway.send_text(event.chat_id, job.text)
+
+    async def start(self, router, event, gateway, point, lead, run):
+        key = self.key(event)
+        router.sessions.clear(*key)
+        if key in self.jobs:
+            await gateway.send_text(event.chat_id, "Расчёт уже идёт. /status · /cancel")
+            return
+        header = f"🧭 Направления подлёта · +{lead} ч\n📍 {point.label}\n"
+        job = self.jobs[key] = _Job(Event(), header + f"Проверяю GFS f{lead:03d}.idx…")
+        try:
+            status = await gateway.send_text(event.chat_id, job.text, keyboard=CANCEL_KEYS)
+            job.status_id = status.message_id
+            job.task = asyncio.create_task(self._work(router, event, gateway, point, lead, run, header, job))
+        except BaseException:
+            self.jobs.pop(key, None)
+            raise
+
+    async def _work(self, router, event, gateway, point, lead, run, header, job):
+        loop = asyncio.get_running_loop()
+
+        def update(message):
+            if message and not job.cancel.is_set():
+                job.text = header + str(message)
+
+        def progress(info):
+            # The worker can stop between downloads, decoding and rendering.
+            if job.cancel.is_set():
+                raise GfsProfileError("Расчёт подлёта отменён.")
+            loop.call_soon_threadsafe(update, info.get("message"))
+
+        async def edit(text, keyboard=None):
+            await gateway.edit_text(event.chat_id, job.status_id, text, keyboard=keyboard)
+
+        try:
+            from approach_product import build_approach
+
+            async with router.gfs_semaphore:
+                if not job.cancel.is_set():
+                    task = asyncio.create_task(asyncio.to_thread(
+                        build_approach, point.lat, point.lon, lead, point.label, event.platform,
+                        event.user_id, progress=progress, run=run, cancel_event=job.cancel,
+                    ))
+                    previous = job.text
+                    while not task.done():
+                        await asyncio.wait({task}, timeout=router.progress_interval_seconds)
+                        if not task.done() and not job.cancel.is_set() and previous != job.text:
+                            previous = job.text
+                            try:
+                                await edit(previous, CANCEL_KEYS)
+                            except Exception:
+                                LOG.debug("Progress edit skipped", exc_info=True)
+                    result = await task
+
+            if job.cancel.is_set():
+                await edit("Расчёт подлёта отменён.", RESULT_KEYS)
+                return
+            job.text = header + "Отправляю карту, разрезы и CSV…"
+            with TemporaryDirectory(prefix="gfs-approach-") as folder:
+                for name, data, caption in (
+                    ("approach.png", result.map_png, "🧭 Направления подлёта · GFS"),
+                    ("approach_sections.png", result.sections_png, "Разрезы по азимутам · высота над землёй"),
+                    ("approach.csv", result.csv_bytes, "CSV · азимут, удаление, высота и критерии"),
+                ):
+                    if job.cancel.is_set():
+                        await edit("Отправка остановлена.", RESULT_KEYS)
+                        return
+                    path = Path(folder) / name
+                    path.write_bytes(data)
+                    if path.suffix == ".png":
+                        await gateway.send_image(event.chat_id, path, caption=caption)
+                    else:
+                        await gateway.send_file(event.chat_id, path, filename=name, caption=caption)
+            await edit(result.summary, RESULT_KEYS)
+        except Exception as exc:
+            if not job.cancel.is_set():
+                LOG.exception("Approach product failed")
+            detail = (str(exc)[:500] if isinstance(exc, (GfsProfileError, ValueError))
+                      else "Не удалось получить или отправить продукцию. Повторите /approach.")
+            try:
+                await edit("Расчёт подлёта отменён." if job.cancel.is_set() else detail, RESULT_KEYS)
+            except Exception:
+                LOG.warning("Could not deliver approach status", exc_info=True)
+        finally:
+            self.jobs.pop(self.key(event), None)
+
+    async def wait_idle(self):
+        await asyncio.gather(*(job.task for job in self.jobs.values() if job.task is not None))
+
+    async def shutdown(self):
+        for job in self.jobs.values():
+            job.cancel.set()
+        await self.wait_idle()

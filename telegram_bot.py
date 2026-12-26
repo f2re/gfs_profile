@@ -129,6 +129,8 @@ def build_application():
     telegram_icing.register(application)
     import telegram_route_map
     telegram_route_map.register(application)
+    import telegram_approach
+    telegram_approach.register(application)
     if weathernext3_enabled():
         telegram_weathernext3.register(application)
     else:

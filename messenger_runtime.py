@@ -55,6 +55,8 @@ def configure_process_resources(resources: RuntimeResources = RESOURCES) -> None
     telegram_icing.set_router(ROUTER)
     import telegram_route_map
     telegram_route_map.set_router(ROUTER)
+    import telegram_approach
+    telegram_approach.set_router(ROUTER)
     if weathernext3_enabled():
         import telegram_weathernext3
         telegram_weathernext3.WN3_SEMAPHORE = resources.weathernext3_semaphore
@@ -134,6 +136,7 @@ async def lifespan(app: FastAPI):
         await SERVICE.tasks.shutdown()
         await ROUTER.shutdown_icing()
         await ROUTER.shutdown_route_maps()
+        await ROUTER.approaches.shutdown()
         if weathernext3_enabled():
             await ROUTER.shutdown_wn3()
         try: await _stop_telegram(telegram_application)

@@ -103,7 +103,7 @@ class ProductionMenuWalkthroughTests(unittest.IsolatedAsyncioTestCase):
                                     for row in home.rows if row[0].payload and
                                     decode_callback(row[0].payload).scope == "product"]
                     self.assertEqual(product_rows, [("profile", "aero"), ("windgram", "cloudgram"),
-                                                    ("meteogram", "map"), ("icing", "route")])
+                                                    ("meteogram", "map"), ("icing", "route"), ("approach",)])
                     button = next(b for row in home.rows for b in row if b.payload == encode_callback("product", "open", product))
                     self.assertEqual(button.text, f"{PRODUCT_ICONS[product]} {PRODUCT_LABELS[product]}")
                     await self.click(gateway, user, button.payload)

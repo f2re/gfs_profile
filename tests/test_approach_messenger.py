@@ -1,0 +1,248 @@
+"""Approach product through the full router and native Telegram transport."""
+import asyncio
+import os
+import threading
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+from telegram import ReplyKeyboardMarkup
+from telegram.ext import ApplicationHandlerStop
+
+from approach_product import ApproachResult
+from approach_settings import operator_settings
+from geocode import GeoPoint, parse_coordinates
+from gfs_core import GfsRun, canonical_leads
+from messenger.approach import OPEN, SETTINGS_LABEL
+from messenger.callback_codec import decode_callback, encode_callback
+from messenger.contracts import Location, NormalizedEvent, PlatformMessage
+from messenger.router import RouterDependencies
+from messenger.schedule_router import ScheduleMessengerRouter
+from messenger.user_recipes import UserRecipeStore
+import telegram_approach
+
+
+class ApproachMessengerTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        db = Path(self.tmp.name) / "prefs.db"
+        self.enterContext(patch.dict(os.environ, {"MESSENGER_PREFERENCES_DB": str(db)}))
+        self.run = GfsRun("20261118", "00")
+        self.router = ScheduleMessengerRouter(
+            RouterDependencies(geocode=self.geocode, latest_run_for_lead=lambda lead: self.run),
+            recipes=UserRecipeStore(db), progress_interval_seconds=0.25)
+        self.build = self.enterContext(patch("approach_product.build_approach",
+                                            return_value=ApproachResult("готово", b"map", b"sections", b"csv")))
+        self.addAsyncCleanup(self.router.approaches.shutdown)
+
+    @staticmethod
+    def geocode(query, limit):
+        if query == "Киров":
+            return [GeoPoint(58, 49, "Киров"), GeoPoint(54, 34, "Киров, Калужская обл.")]
+        return [parse_coordinates(query) or GeoPoint(55.75, 37.62, query)]
+
+    def gateway(self, platform):
+        gateway = AsyncMock()
+        gateway.platform = platform
+        gateway.send_text.return_value = PlatformMessage(platform, "7", "90")
+        gateway.edit_text.return_value = PlatformMessage(platform, "7", "90")
+        return gateway
+
+    async def send(self, gateway, text=None, payload=None, location=None):
+        command = text[1:].split()[0] if text and text.startswith("/") else None
+        kind = "CALLBACK" if payload else "LOCATION" if location else "COMMAND" if command else "TEXT"
+        event = NormalizedEvent(gateway.platform, "1", kind, "42", "7", message_id="90", command=command,
+                                text=text, callback_payload=payload, callback_id="cb", location=location)
+        before = gateway.answer_callback.await_count
+        await self.router.handle(event, gateway)
+        if payload:
+            self.assertEqual(gateway.answer_callback.await_count, before + 1)
+
+    def payload(self, gateway, action, number):
+        call = gateway.send_text.call_args if action == "place" else gateway.edit_text.call_args
+        for row in call.kwargs["keyboard"].rows:
+            for button in row:
+                if not button.payload:
+                    continue
+                self.assertLessEqual(len(button.payload.encode()), 64)
+                cb = decode_callback(button.payload)
+                if cb.scope == "approach" and cb.action == action and (cb.value or "").endswith(f".{number}"):
+                    return button.payload
+        self.fail(f"No {action} button for {number}")
+
+    async def test_open_geo_pagination_and_delivery(self):
+        for platform in ("max", "vk", "telegram"):
+            with self.subTest(platform=platform):
+                gateway = self.gateway(platform)
+                await self.send(gateway, "/start")
+                rows = gateway.send_text.call_args.kwargs["keyboard"].rows
+                self.assertIn(OPEN, [b.payload for row in rows for b in row])
+                await self.send(gateway, payload=OPEN)
+                await self.send(gateway, location=Location(55.75, 37.62))
+                self.payload(gateway, "lead", 24)
+                for page in range(1, (len(canonical_leads()) - 1) // 12 + 2):
+                    await self.send(gateway, payload=self.payload(gateway, "leadpage", page))
+                payload = self.payload(gateway, "lead", 384)
+                await self.send(gateway, payload=payload)
+                await self.router.approaches.wait_idle()
+                self.assertEqual(self.build.call_args.args[:3], (55.75, 37.62, 384))
+                self.assertEqual(self.build.call_args.args[-2:], (platform, "42"))
+                self.assertEqual(self.build.call_args.kwargs["run"], self.run)
+                self.assertEqual(gateway.send_image.await_count, 2)
+                self.assertEqual(gateway.send_file.call_args.kwargs["filename"], "approach.csv")
+                self.assertFalse(gateway.send_file.call_args.args[1].exists())
+
+    async def test_direct_ambiguous_point_coords_and_settings(self):
+        gateway = self.gateway("max")
+        await self.send(gateway, "/approach Киров +24")
+        await self.send(gateway, payload=self.payload(gateway, "place", 1))
+        await self.router.approaches.wait_idle()
+        self.assertEqual(self.build.call_args.args[:3], (54, 34, 24))
+        await self.send(gateway, "/approach 55 37")
+        self.assertIn("55.0000, 37.0000", gateway.edit_text.call_args.args[2])
+        await self.send(gateway, "/approach_settings cross=5:8")
+        await self.send(gateway, payload=encode_callback("approach", "radius", 200))
+        self.assertEqual(operator_settings("max", "42").cross, (5, 8))
+        self.assertEqual(operator_settings("max", "42").radius, 200)
+        self.assertEqual(operator_settings("vk", "42").radius, 300)
+        await self.send(gateway, payload=self.payload(gateway, "leadpage", 0))
+        lead = self.payload(gateway, "lead", 24)
+        await self.send(gateway, "/cancel")
+        await self.send(gateway, payload=lead)
+        self.assertEqual(self.build.call_count, 1)
+
+    async def test_previous_point_cannot_launch_current_point_or_change_its_page(self):
+        for platform in ("telegram", "max", "vk"):
+            with self.subTest(platform=platform):
+                self.build.reset_mock()
+                gateway = self.gateway(platform)
+                await self.send(gateway, "/approach 55.75 37.62")
+                old_lead = self.payload(gateway, "lead", 24)
+                old_page = self.payload(gateway, "leadpage", 1)
+                await self.send(gateway, "/approach 43.58 39.72")
+                current = self.payload(gateway, "lead", 24)
+                edits = gateway.edit_text.await_count
+                for stale in (old_lead, old_page, encode_callback("approach", "lead", 24)):
+                    await self.send(gateway, payload=stale)
+                    self.assertIn("устарела", gateway.send_text.call_args.args[1])
+                await self.router.approaches.wait_idle()
+                self.assertEqual(gateway.edit_text.await_count, edits)
+                self.build.assert_not_called()
+                await self.send(gateway, payload=current)
+                await self.router.approaches.wait_idle()
+                self.assertEqual(self.build.call_args.args[:3], (43.58, 39.72, 24))
+
+    async def test_previous_ambiguous_place_cannot_launch_new_request(self):
+        gateway = self.gateway("max")
+        await self.send(gateway, "/approach Киров +24")
+        old = self.payload(gateway, "place", 1)
+        await self.send(gateway, "/approach Киров +48")
+        current = self.payload(gateway, "place", 1)
+        await self.send(gateway, payload=old)
+        await self.router.approaches.wait_idle()
+        self.build.assert_not_called()
+        await self.send(gateway, payload=current)
+        await self.router.approaches.wait_idle()
+        self.assertEqual(self.build.call_args.args[:3], (54, 34, 48))
+
+    async def test_point_changed_during_run_check(self):
+        gateway = self.gateway("vk")
+        started, resumed = threading.Event(), threading.Event()
+
+        def selector(lead):
+            if lead == 48:
+                started.set()
+                resumed.wait(timeout=5)
+            return self.run
+
+        self.router.deps.latest_run_for_lead = selector
+        await self.send(gateway, "/approach 55.75 37.62")
+        pending = asyncio.create_task(self.send(gateway, payload=self.payload(gateway, "lead", 48)))
+        self.assertTrue(await asyncio.to_thread(started.wait, 3))
+        await self.send(gateway, "/approach 43.58 39.72")
+        resumed.set()
+        await pending
+        await self.router.approaches.wait_idle()
+        self.build.assert_not_called()
+        self.assertEqual(self.router.sessions.get("vk", "42", "7").point.lat, 43.58)
+
+    async def test_cancel_while_waiting_for_gfs_slot(self):
+        gateway = self.gateway("vk")
+        self.router.gfs_semaphore = asyncio.Semaphore(1)
+        async with self.router.gfs_semaphore:
+            await self.send(gateway, "/approach Москва +24")
+            await self.send(gateway, "/status")
+            await self.send(gateway, "/cancel")
+        await self.router.approaches.wait_idle()
+        self.build.assert_not_called()
+        gateway.send_image.assert_not_awaited()
+        self.assertIn("отменён", gateway.edit_text.call_args.args[2])
+
+    async def test_active_worker_stops_at_progress_boundary(self):
+        gateway = self.gateway("max")
+        started = threading.Event()
+        resumed = threading.Event()
+
+        def build(*args, progress, **kwargs):
+            started.set()
+            resumed.wait(timeout=5)
+            progress({"message": "Считаю"})
+            raise AssertionError("Cancelled job should have exited")
+
+        self.build.side_effect = build
+        await self.send(gateway, "/approach Москва +24")
+        self.assertTrue(await asyncio.to_thread(started.wait, 3))
+        await self.send(gateway, payload=encode_callback("approach", "cancel"))
+        resumed.set()
+        await self.router.approaches.wait_idle()
+        gateway.send_image.assert_not_awaited()
+        self.assertIn("отменён", gateway.edit_text.call_args.args[2])
+
+    async def test_late_geocoder_cannot_reopen_cancelled_selection(self):
+        started, resumed = threading.Event(), threading.Event()
+        gateway = self.gateway("vk")
+
+        def delayed(query, limit):
+            started.set()
+            resumed.wait(timeout=5)
+            return self.geocode(query, limit)
+
+        self.router.deps.geocode = delayed
+        task = asyncio.create_task(self.send(gateway, "/approach Москва +24"))
+        self.assertTrue(await asyncio.to_thread(started.wait, 3))
+        await self.send(gateway, "/cancel")
+        resumed.set()
+        await task
+        await self.router.approaches.wait_idle()
+        self.build.assert_not_called()
+        self.assertIsNone(self.router.sessions.get("vk", "42", "7"))
+
+    async def test_native_telegram_point_keyboard_and_media(self):
+        bot = AsyncMock()
+        bot.send_message.return_value = SimpleNamespace(message_id=30)
+        context = SimpleNamespace(user_data={}, bot=bot)
+        self.enterContext(patch.object(telegram_approach, "_ROUTER", self.router))
+
+        async def dispatch(text=None, payload=None):
+            update = SimpleNamespace(update_id=1, effective_chat=SimpleNamespace(id=7),
+                                     effective_user=SimpleNamespace(id=42),
+                                     effective_message=SimpleNamespace(text=text, message_id=1),
+                                     callback_query=SimpleNamespace(data=payload, id="cb") if payload else None)
+            with self.assertRaises(ApplicationHandlerStop):
+                await telegram_approach.approach_update(update, context)
+
+        await dispatch(payload="home:approach")
+        keyboard = bot.send_message.call_args.kwargs["reply_markup"]
+        self.assertIsInstance(keyboard, ReplyKeyboardMarkup)
+        self.assertTrue(keyboard.keyboard[0][0].request_location)
+        self.assertIn(SETTINGS_LABEL, [b.text for row in keyboard.keyboard for b in row])
+        await dispatch(SETTINGS_LABEL)
+        self.assertIn("300 км", bot.send_message.call_args.kwargs["text"])
+        await dispatch("Москва +24")
+        await self.router.approaches.wait_idle()
+        self.assertEqual(self.build.call_args.args, (55.75, 37.62, 24, "Москва", "telegram", "42"))
+        self.assertEqual(bot.send_photo.await_count, 2)
+        self.assertEqual(bot.send_document.call_args.kwargs["filename"], "approach.csv")
