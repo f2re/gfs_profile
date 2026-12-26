@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import tempfile
 import threading
 import time
@@ -12,7 +13,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
 from typing import Callable
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import numpy as np
 import requests
@@ -49,7 +50,7 @@ def missing_index_fields(text: str, run: GfsRun) -> list[str]:
     for line in text.splitlines():
         parts = line.split(":")
         if len(parts) >= 6 and parts[2] == stamp:
-            records.add((parts[3], parts[4]))
+            records.add(("CLWMR" if parts[3] == "CLMR" else parts[3], parts[4]))
     required = [(var, f"{p} mb") for p in ICING_LEVELS_HPA for var in ATMOSPHERIC_VARIABLES]
     required += [(var, "surface") for var in SURFACE_VARIABLES]
     return [f"{var} {level}" for var, level in required if (var, level) not in records]
@@ -64,7 +65,7 @@ def read_icing_index(run: GfsRun, lead: int, cancel_event=None) -> str:
         if "<html" in text[:500].lower() or not text.strip():
             raise GfsProfileError("NOMADS вернул ошибку вместо индекса GFS")
     except requests.RequestException as exc:
-        raise GfsProfileError(f"Индекс GFS +{lead} ч недоступен: {exc}") from exc
+        raise GfsProfileError(f"Индекс GFS +{lead} ч недоступен. Повторите позже.") from exc
     check_cancel(cancel_event)
     missing = missing_index_fields(text, run)
     if missing:
@@ -98,13 +99,13 @@ def select_icing_run(request: IcingRequest, *, progress_callback=None,
     raise GfsProfileError("Не найден цикл с полным набором полей обледенения. " + last_error)
 
 
-def icing_subset_url(run: GfsRun, lead: int, bbox, *, surface: bool = False) -> str:
+def icing_subset_url(run: GfsRun, lead: int, bbox, *, surface: bool = False, cloud_var: str = "CLWMR") -> str:
     west, east, south, north = bbox
     query = {"file": run_file_name(run.cycle, lead), "dir": run_dir(run.date, run.cycle),
              "subregion": "", "leftlon": f"{west:.3f}", "rightlon": f"{east:.3f}",
              "bottomlat": f"{south:.3f}", "toplat": f"{north:.3f}"}
     for variable in SURFACE_VARIABLES if surface else ATMOSPHERIC_VARIABLES:
-        query[f"var_{variable}"] = "on"
+        query[f"var_{cloud_var if variable == 'CLWMR' else variable}"] = "on"
     if surface:
         query["lev_surface"] = "on"
     else:
@@ -187,8 +188,33 @@ def cache_lock(key: str, *, cancel_event=None):
             fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
 
+_filter_lock = threading.Lock()
+_next_filter_at = 0.0
+
+
+def _pace_filter(url, cancel_event, progress_callback):
+    """Space regional NOAA filter requests, including retries, without delaying cache hits."""
+    global _next_filter_at
+    if urlsplit(url).hostname != "nomads.ncep.noaa.gov":
+        return
+    while True:
+        check_cancel(cancel_event)
+        with _filter_lock:
+            now = time.monotonic()
+            delay = _next_filter_at - now
+            if delay <= 0:
+                _next_filter_at = now + 10
+                return
+        _emit(progress_callback, "download", "Жду следующего запроса к NOMADS…")
+        if cancel_event is None:
+            time.sleep(delay)
+        else:
+            cancel_event.wait(delay)
+
+
 def _download_once(url: str, path: Path, *, progress_callback=None, cancel_event=None) -> None:
     check_cancel(cancel_event)
+    _pace_filter(url, cancel_event, progress_callback)
     fd, temporary = tempfile.mkstemp(prefix=path.stem + "_", suffix=".part", dir=path.parent)
     partial = Path(temporary)
     try:
@@ -196,7 +222,7 @@ def _download_once(url: str, path: Path, *, progress_callback=None, cancel_event
             with requests.get(url, stream=True, timeout=(15, max(120, REQUEST_TIMEOUT))) as response:
                 response.raise_for_status()
                 if "text/html" in response.headers.get("content-type", "").lower():
-                    raise GfsProfileError("NOMADS вернул HTML вместо GRIB2 обледенения")
+                    raise GfsProfileError("NOMADS не вернул поля GFS. Повторите позже.")
                 downloaded, last_emit = 0, 0.0
                 for chunk in response.iter_content(chunk_size=131072):
                     check_cancel(cancel_event)
@@ -207,18 +233,42 @@ def _download_once(url: str, path: Path, *, progress_callback=None, cancel_event
                     if downloaded > 100_000_000:
                         raise GfsProfileError("Ответ NOMADS превышает размер региональной выборки")
                     if time.monotonic() - last_emit > 1:
-                        _emit(progress_callback, "download", f"Загружаю поля: {downloaded/1_000_000:.1f} МБ")
+                        _emit(progress_callback, "download", f"Загружаю поля GFS · {max(1, downloaded // 1024)} КБ")
                         last_emit = time.monotonic()
         validate_grib_file(partial)
         check_cancel(cancel_event)
         partial.replace(path)
     except requests.RequestException as exc:
-        raise GfsProfileError(f"Не удалось загрузить поля GFS: {exc}") from exc
+        status = getattr(exc.response, "status_code", None)
+        if status == 429:
+            message = "NOMADS ограничил частоту запросов. Повторите через минуту."
+        elif status == 404:
+            message = "Данные GFS для этого срока недоступны. Выберите другой срок."
+        else:
+            message = "Не удалось загрузить поля GFS. Повторите через несколько минут."
+        raise GfsProfileError(message) from exc
     finally:
         partial.unlink(missing_ok=True)
 
 
-def _download(url: str, path: Path, *, progress_callback=None, cancel_event=None) -> None:
+def _download_parts(urls, path, *, progress_callback, cancel_event):
+    """Publish a single cache entry only after every regional group is complete."""
+    with tempfile.TemporaryDirectory(dir=path.parent, prefix="gfs_parts_") as directory:
+        combined = Path(directory) / "combined.grib2"
+        part = Path(directory) / "group.grib2"
+        with combined.open("wb") as stream:
+            for i, url in enumerate(urls, 1):
+                check_cancel(cancel_event)
+                _emit(progress_callback, "download", f"Загружаю поля GFS по частям · {i}/{len(urls)}")
+                _download(url, part, progress_callback=progress_callback, cancel_event=cancel_event)
+                with part.open("rb") as source:
+                    shutil.copyfileobj(source, stream)
+        validate_grib_file(combined)
+        check_cancel(cancel_event)
+        combined.replace(path)
+
+
+def _download(url: str, path: Path, *, progress_callback=None, cancel_event=None, split_urls=()) -> None:
     for attempt in range(2):
         try:
             _download_once(url, path, progress_callback=progress_callback, cancel_event=cancel_event)
@@ -229,6 +279,9 @@ def _download(url: str, path: Path, *, progress_callback=None, cancel_event=None
             cause = exc.__cause__
             response = getattr(cause, "response", None)
             status = getattr(response, "status_code", None)
+            if split_urls and (status in (413, 414) or (status is not None and status >= 500)):
+                return _download_parts(split_urls, path, progress_callback=progress_callback,
+                                       cancel_event=cancel_event)
             transient = isinstance(cause, requests.RequestException) and (status is None or status == 429 or status >= 500)
             if attempt or not transient:
                 raise
@@ -367,7 +420,9 @@ def load_icing_input(request: IcingRequest, *, progress_callback=None, cancel_ev
             index = read_icing_index(run, r.lead, cancel_event)
         _emit(progress_callback, "run", f"GFS {run.date} {run.cycle} UTC · +{r.lead} ч",
               run_date=run.date, run_cycle=run.cycle)
-        urls = [icing_subset_url(run, r.lead, r.bbox, surface=is_surface) for is_surface in (False, True)]
+        cloud_var = "CLMR" if all(f":CLMR:{p} mb:" in index for p in ICING_LEVELS_HPA) else "CLWMR"
+        urls = [icing_subset_url(run, r.lead, r.bbox, cloud_var=cloud_var),
+                icing_subset_url(run, r.lead, r.bbox, surface=True)]
         try:
             for path, url in zip(paths, urls):
                 if not path.exists():
@@ -376,7 +431,8 @@ def load_icing_input(request: IcingRequest, *, progress_callback=None, cancel_ev
             inputs = read_icing_grib(*paths, run, r.lead, r.bbox, cancel_event=cancel_event)
             metadata = {"schema": RAW_SCHEMA, "run_date": run.date, "run_cycle": run.cycle,
                         "lead": r.lead, "bbox": r.bbox, "levels_hpa": ICING_LEVELS_HPA,
-                        "atmospheric_variables": ATMOSPHERIC_VARIABLES, "surface_variables": SURFACE_VARIABLES,
+                        "atmospheric_variables": [cloud_var if v == "CLWMR" else v for v in ATMOSPHERIC_VARIABLES],
+                        "surface_variables": SURFACE_VARIABLES,
                         "source_urls": urls, "retrieved_utc": now_utc().isoformat(),
                         "source_index_sha256": hashlib.sha256(index.encode()).hexdigest(),
                         "files": [{"name": p.name, "bytes": p.stat().st_size,

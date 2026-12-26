@@ -32,7 +32,7 @@ def _surface_url(run, lead, bbox):
     return NOMADS_BASE + "/cgi-bin/filter_gfs_0p25_1hr.pl?" + urlencode(query)
 
 
-def _download_region(url, run, lead, *, progress_callback=None, cancel_event=None):
+def _download_region(url, run, lead, *, progress_callback=None, cancel_event=None, split_urls=()):
     key = f"route_weather_{run.date}_{run.cycle}_f{lead:03d}_" + hashlib.sha256(url.encode()).hexdigest()[:24]
     directory = CACHE_DIR / "route_weather_raw"
     directory.mkdir(parents=True, exist_ok=True)
@@ -44,7 +44,7 @@ def _download_region(url, run, lead, *, progress_callback=None, cancel_event=Non
                 return path
             except GfsProfileError:
                 path.unlink(missing_ok=True)
-        _download(url, path, progress_callback=progress_callback, cancel_event=cancel_event)
+        _download(url, path, progress_callback=progress_callback, cancel_event=cancel_event, split_urls=split_urls)
     return path
 
 

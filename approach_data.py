@@ -25,12 +25,12 @@ from weather_diagnostics import thunder_score
 
 HEIGHTS = (10, *range(250, 5001, 250))
 # Both NCEP parameter spellings occur in the inventory for liquid cloud water.
-_VARIABLES = ("TMP", "HGT", "PRES", "UGRD", "VGRD", "SPFH", "CLWMR", "CLMR",
-              "TCDC", "VVEL", "CAPE", "CIN", "VIS", "GUST", "CSNOW", "CFRZR",
-              "PRATE", "CPRAT", "RH")
-_LEVELS = ("surface", "10_m_above_ground", "2_m_above_ground", "cloud_ceiling",
-           "convective_cloud_layer", "180-0_mb_above_ground",
-           *(f"{p}_mb" for p in ICING_LEVELS_HPA))
+_UPPER_VARS = ("TMP", "HGT", "UGRD", "VGRD", "SPFH", "CLWMR", "CLMR", "TCDC", "VVEL")
+_LOW_VARS = ("PRES", "HGT", "GUST", "VIS", "PRATE", "CPRAT", "CFRZR", "CSNOW",
+             "TMP", "RH", "UGRD", "VGRD", "CAPE", "CIN", "TCDC")
+_LOW_LEVELS = ("surface", "10_m_above_ground", "2_m_above_ground", "cloud_ceiling",
+               "convective_cloud_layer", "180-0_mb_above_ground")
+_UPPER_LEVELS = tuple(f"{p}_mb" for p in ICING_LEVELS_HPA)
 _PRESSURE = "isobaricInhPa"
 _FIELDS = {
     (_PRESSURE, None): {
@@ -52,7 +52,7 @@ _NAMES = {"ceiling": ("gh", "hgt"), "conv": ("tcc",), "cpr": ("cpr", "cprat"),
           "clwmr": ("clwmr", "clmr"), "r2": ("r2", "rh2m")}
 
 
-def _url(run, lead, nodes):
+def _urls(run, lead, nodes):
     if not nodes:
         raise GfsProfileError("Нет точек для расчёта направлений подлёта")
     lat, lon = np.array(nodes).T
@@ -64,9 +64,14 @@ def _url(run, lead, nodes):
     query = dict(file=run_file_name(run.cycle, lead), dir=run_dir(run.date, run.cycle),
                  subregion="", leftlon=lon.min()-.25, rightlon=lon.max()+.25,
                  bottomlat=max(-90, lat.min()-.25), toplat=min(90, lat.max()+.25))
-    query.update({f"lev_{name}": "on" for name in _LEVELS})
-    query.update({f"var_{name}": "on" for name in _VARIABLES})
-    return NOMADS_BASE + "/cgi-bin/filter_gfs_0p25_1hr.pl?" + urlencode(query)
+
+    def subset(levels, variables):
+        selection = {f"lev_{name}": "on" for name in levels}
+        selection.update({f"var_{name}": "on" for name in variables})
+        return NOMADS_BASE + "/cgi-bin/filter_gfs_0p25_1hr.pl?" + urlencode({**query, **selection})
+
+    return (subset(_LOW_LEVELS + _UPPER_LEVELS, _UPPER_VARS + _LOW_VARS),
+            (subset(_UPPER_LEVELS, _UPPER_VARS), subset(_LOW_LEVELS, _LOW_VARS)))
 
 
 def _sample_fields(path, run, lead, nodes):
@@ -242,10 +247,11 @@ def fetch_approach(points, lead, progress=None, *, run=None, cancel_event=None):
         run = latest_available_run_for_lead(lead)
     elif not forecast_file_exists(run.date, run.cycle, lead):
         raise GfsProfileError("Выбранный срок GFS недоступен. Повторите расчёт для нового цикла")
-    url = _url(run, lead, [snap_to_gfs_grid(*p) for p in points])
+    url, split_urls = _urls(run, lead, [snap_to_gfs_grid(*p) for p in points])
     if progress:
         progress({"stage": "run", "message": f"GFS {run.date} {run.cycle} UTC · +{lead} ч"})
-    path = _download_region(url, run, lead, progress_callback=progress, cancel_event=cancel_event)
+    path = _download_region(url, run, lead, progress_callback=progress, cancel_event=cancel_event,
+                            split_urls=split_urls)
     if progress:
         progress({"stage": "parse", "message": "Читаю GRIB2 и рассчитываю профили до 5 км"})
     try:
