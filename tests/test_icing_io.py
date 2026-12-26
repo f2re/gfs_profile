@@ -120,6 +120,11 @@ class IcingInputTests(unittest.TestCase):
         query = parse_qs(urlparse(icing_subset_url(RUN, 24, DEFAULT_ICING_BBOX, cloud_var="CLMR")).query)
         self.assertIn("var_CLMR", query)
         self.assertNotIn("var_CLWMR", query)
+        route = parse_qs(urlparse(icing_subset_url(RUN, 24, DEFAULT_ICING_BBOX)).query)
+        self.assertTrue({"var_CLWMR", "var_CLMR"} <= route.keys())
+        surface = icing_subset_url(RUN, 24, DEFAULT_ICING_BBOX, surface=True)
+        self.assertNotIn("var_CLMR", surface)
+        self.assertNotIn("var_CLWMR", surface)
 
     def test_index_requires_cloud_and_phase_fields_at_each_pressure_level(self):
         for variable in ("TCDC", "ICMR", "RWMR", "VVEL"):
