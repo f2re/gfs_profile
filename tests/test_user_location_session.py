@@ -20,14 +20,15 @@ class UserLocationSessionTests(unittest.TestCase):
         recent = get_recent_locations(1001)
         self.assertEqual([point.label for point in recent], ["Город 5", "Город 4", "Город 3", "Город 2"])
 
-    def test_duplicate_by_close_coordinates_moves_to_front(self) -> None:
+    def test_nearby_points_are_distinct_but_an_exact_repeat_moves_to_front(self) -> None:
         remember_location(1001, GeoPoint(55.7558, 37.6173, "Москва", "test"))
         remember_location(1001, GeoPoint(45.0448, 41.9690, "Ставрополь", "test"))
         remember_location(1001, GeoPoint(55.7560, 37.6180, "Moscow", "test"))
 
         recent = get_recent_locations(1001)
-        self.assertEqual(len(recent), 2)
-        self.assertEqual(recent[0].label, "Moscow")
+        self.assertEqual([p.label for p in recent], ["Moscow", "Ставрополь", "Москва"])
+        remember_location(1001, GeoPoint(55.7558, 37.6173, "Москва", "test"))
+        self.assertEqual([p.label for p in get_recent_locations(1001)], ["Москва", "Moscow", "Ставрополь"])
 
     def test_match_recent_location_button(self) -> None:
         point = GeoPoint(44.0393, 43.0708, "Пятигорск", "test")

@@ -105,6 +105,33 @@ class ApproachHistory(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([p["lat"] for p in recent_points(self.router, platform, "42")], [55.75, 60 + PLATFORMS.index(platform)])
         self.geocode.assert_not_called()
 
+    async def test_nearby_locations_keep_exact_ids_across_a_restart(self):
+        first = GeoPoint(59.87499, 30.31, "Площадка")
+        second = GeoPoint(59.87501, 30.31, "Площадка")
+        for platform in PLATFORMS:
+            with self.subTest(platform=platform):
+                self.assertTrue(remember_point(self.router, platform, 42, first))
+                first_id = recent_points(self.router, platform, 42)[0]["id"]
+                self.assertTrue(remember_point(self.router, platform, 42, second, activate=False))
+                self.restart()
+                active = (telegram.get_active_location(42) if platform == "telegram"
+                          else self.router.locations.active(platform, "42"))
+                self.assertEqual((str(active.location_id), active.lat), (first_id, first.lat))
+                self.assertEqual(point_by_id(self.router, platform, 42, first_id), first)
+                self.assertIsNone(point_by_id(self.router, platform, 43, first_id))
+                keyboard = await self.send(platform, "/approach")
+                choices = [b for b in self.buttons(keyboard) if b.text.startswith("🕘 ")]
+                self.assertEqual(len({b.text for b in choices}), 2)
+                original = next(b for b in choices if "59.87499" in b.text)
+                if platform == "telegram":
+                    await self.send(platform, original.text)
+                else:
+                    await self.send(platform, payload=original.payload)
+                state = self.router.sessions.get(platform, "42", "42")
+                self.assertEqual(state.point, first)
+                self.assertEqual(len(recent_points(self.router, platform, 42)), 2)
+        self.geocode.assert_not_called()
+
     async def test_native_telegram_back_and_reopen(self):
         remember_point(self.router, "telegram", "42", GeoPoint(55.75, 37.62, "Москва"))
         self.restart()

@@ -46,11 +46,16 @@ class TelegramUserStateTests(unittest.TestCase):
     def test_duplicate_location_increments_and_becomes_recent(self):
         remember_location(1, self.point(), db_path=self.db)
         remember_location(1, self.point(59.94, 30.31, "СПб"), db_path=self.db)
-        remember_location(1, self.point(55.751, 37.621, "Москва центр"), db_path=self.db)
+        remember_location(1, self.point(55.75, 37.62, "Москва центр"), db_path=self.db)
         recent = get_recent_locations(1, db_path=self.db)
         self.assertEqual(recent[0].label, "Москва центр")
         self.assertEqual(recent[0].use_count, 2)
         self.assertEqual(len(recent), 2)
+
+    def test_route_endpoints_do_not_create_an_active_point(self):
+        remember_location(1, self.point(), activate=False, db_path=self.db)
+        self.assertIsNone(get_active_location(1, db_path=self.db))
+        self.assertEqual(len(get_recent_locations(1, db_path=self.db)), 1)
 
     def test_nonactivating_location_keeps_active_point(self):
         first = remember_location(1, self.point(), db_path=self.db)

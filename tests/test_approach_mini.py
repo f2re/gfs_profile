@@ -182,6 +182,33 @@ class MiniTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(response.json()["recent"]), 2)
             self.assertEqual((await self.post(pf, "calculate", recent_id="bad", lead=24)).status_code, 404)
 
+    async def test_signed_selection_still_uses_original_coordinates_after_another_nearby_choice(self):
+        from gfs_core import snap_to_gfs_grid
+
+        first = dict(lat=59.874, lon=30.31, label="Пункт А")
+        second = dict(lat=59.876, lon=30.31, label="Пункт Б")
+        self.assertNotEqual(snap_to_gfs_grid(first["lat"], first["lon"]),
+                            snap_to_gfs_grid(second["lat"], second["lon"]))
+        for platform in ("telegram", "max"):
+            with self.subTest(platform=platform), patch(
+                "messenger.approach_mini.make_result", return_value=gzip.compress(b"{}")
+            ) as compute:
+                async def submit(**args):
+                    response = await self.post(platform, "calculate", lead=24, **args)
+                    self.assertEqual(response.status_code, 200)
+                    await self.mini.jobs[platform, "77"].task
+                    return response.json()["recent"]
+
+                key = (await submit(point=first))[0]["id"]
+                self.assertEqual(len(await submit(point=second)), 2)
+                denied = await self.post(platform, "calculate", signed(platform, user=78), recent_id=key, lead=24)
+                self.assertEqual(denied.status_code, 404)
+                for _ in range(2):
+                    recent = await submit(recent_id=key)
+                    self.assertEqual(compute.call_args.args[0], first)
+                    self.assertEqual([p["lat"] for p in recent], [first["lat"], second["lat"]])
+                    self.assertEqual(recent[0]["id"], key)
+
     async def test_validation_and_stop(self):
         params = dict(lead=24, point=dict(lat=55, lon=37))
         for extra in (dict(lead=122), dict(lead=True), dict(point=dict(lat=95, lon=0)),
