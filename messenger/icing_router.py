@@ -6,6 +6,7 @@ in memory; an old product/lead/export button still works after a restart.
 from __future__ import annotations
 
 import asyncio
+from messenger.runtime_resources import run_geocode
 import base64
 import binascii
 import hashlib
@@ -594,7 +595,7 @@ class IcingMessengerRouter(CloudgramMessengerRouter):
         if self.sessions.get(event.platform, event.user_id, event.chat_id) is not state:
             return
         try:
-            candidates = await asyncio.wait_for(asyncio.to_thread(self.deps.geocode, query, 5), timeout=30)
+            candidates = await asyncio.wait_for(run_geocode(self.deps.geocode, query, 5), timeout=30)
         except Exception as exc:
             if self.sessions.get(event.platform, event.user_id, event.chat_id) is not state:
                 return

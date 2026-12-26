@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from messenger.runtime_resources import run_geocode
 import html
 import os
 import re
@@ -457,7 +458,7 @@ async def meteogram_text(update: Update, context) -> None:
                                  reply_markup=_point_keyboard(user_id))
         raise ApplicationHandlerStop
     try:
-        candidates = [recent] if recent is not None else await asyncio.to_thread(search_location_candidates, text, 5)
+        candidates = [recent] if recent is not None else await run_geocode(search_location_candidates, text, 5)
     except (GeocodeError, ValueError) as exc:
         await message.reply_text(f"Не удалось найти точку: {exc}")
         raise ApplicationHandlerStop

@@ -3,6 +3,7 @@ from __future__ import annotations
 from feature_flags import DISABLED_SOURCE_MESSAGE, disabled_input, product_available
 
 import asyncio
+from messenger.runtime_resources import run_geocode
 import os
 from dataclasses import dataclass, replace
 from threading import Lock
@@ -290,7 +291,7 @@ class MessengerRouter:
                 if coords is not None:
                     raw = f"{coords.lat} {coords.lon}"
             parsed = self.deps.profile_parser(raw, self.default_lead)
-            candidates = await asyncio.to_thread(self.deps.geocode, parsed.location_query, 5)
+            candidates = await run_geocode(self.deps.geocode, parsed.location_query, 5)
             if product == "approach" and self.sessions.get(*key) is not request:
                 return  # Cancelled or superseded while the geocoder was running.
         except Exception as exc:

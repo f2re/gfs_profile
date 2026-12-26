@@ -105,6 +105,15 @@ class _Job:
     text: str
     status_id: str = ""
     task: asyncio.Task | None = None
+    waiting: bool = False
+
+
+def stop_job(job):
+    """Cancel queued work promptly. Running threads stop at a progress boundary."""
+    job.cancel.set()
+    if job.waiting and job.task:
+        job.waiting = False
+        job.task.cancel()
 
 
 class ApproachJobs:
@@ -126,7 +135,7 @@ class ApproachJobs:
             await gateway.send_text(event.chat_id, "Сейчас расчёта нет. Откройте /approach.")
             return
         if command == "cancel":
-            job.cancel.set()
+            stop_job(job)
             job.text = "Останавливаю расчёт направлений подлёта…"
         if job.status_id:
             try:
@@ -190,7 +199,12 @@ class ApproachJobs:
         try:
             from approach_product import build_approach
 
+            if job.cancel.is_set():
+                await finish("Расчёт подлёта отменён.", RESULT_KEYS)
+                return
+            job.waiting = True
             async with router.gfs_semaphore:
+                job.waiting = False
                 if not job.cancel.is_set():
                     task = asyncio.create_task(asyncio.to_thread(
                         build_approach, point.lat, point.lon, lead, point.label, event.platform,
@@ -243,6 +257,10 @@ class ApproachJobs:
                     else:
                         await gateway.send_file(event.chat_id, path, filename=name, caption=caption)
             await finish(result.summary, UiKeyboard.from_rows([*launch_rows(event, point, lead), *RESULT_KEYS.rows]))
+        except asyncio.CancelledError:
+            if not job.cancel.is_set():
+                raise
+            await finish("Расчёт подлёта отменён.", RESULT_KEYS)
         except Exception as exc:
             keyboard = RESULT_KEYS
             detail = "Расчёт подлёта отменён."
@@ -266,5 +284,5 @@ class ApproachJobs:
 
     async def shutdown(self):
         for job in self.jobs.values():
-            job.cancel.set()
+            stop_job(job)
         await self.wait_idle()

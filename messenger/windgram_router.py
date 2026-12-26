@@ -3,6 +3,7 @@ from __future__ import annotations
 """Common MAX/VK router with profile + aero + windgram vertical slices."""
 
 import asyncio
+from messenger.runtime_resources import run_geocode
 from threading import Lock
 from typing import Any, Callable
 
@@ -374,7 +375,7 @@ class WindgramMessengerRouter(AeroMessengerRouter):
         params: dict[str, Any],
     ) -> None:
         try:
-            candidates = await asyncio.to_thread(self.deps.geocode, raw, 5)
+            candidates = await run_geocode(self.deps.geocode, raw, 5)
         except Exception as exc:
             await gateway.send_text(event.chat_id, f"Ошибка: {exc}")
             return
@@ -406,7 +407,7 @@ class WindgramMessengerRouter(AeroMessengerRouter):
     async def _resolve_windgram_direct(self, event: NormalizedEvent, gateway: MessengerGateway, raw: str) -> None:
         try:
             parsed = self.windgram_parser(raw)
-            candidates = await asyncio.to_thread(self.deps.geocode, parsed.location_query, 5)
+            candidates = await run_geocode(self.deps.geocode, parsed.location_query, 5)
         except Exception as exc:
             await gateway.send_text(event.chat_id, f"Ошибка: {exc}")
             return

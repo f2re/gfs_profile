@@ -7,6 +7,7 @@ meteogram/map helpers by accident.
 """
 
 import asyncio
+from messenger.runtime_resources import run_geocode
 from threading import Lock
 from typing import Any, Callable
 
@@ -245,7 +246,7 @@ class RouteMessengerRouter(RouteMapMessengerRouter):
         await gateway.send_text(event.chat_id, "✈️ Маршрут · GFS data\n📍 Введите Москва → Санкт-Петербург или выберите старт.", keyboard=menu_keyboard([[UiButton("📍 Старт из геолокации", "request_location")], *await recent_rows(self, event, "route")]))
 
     async def _geocode_one(self, query: str) -> GeoPoint:
-        candidates = await asyncio.to_thread(self.deps.geocode, query, 1)
+        candidates = await run_geocode(self.deps.geocode, query, 1)
         if not candidates:
             raise ValueError(f"Точка не найдена: {query}")
         return candidates[0]

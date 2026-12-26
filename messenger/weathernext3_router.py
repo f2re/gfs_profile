@@ -3,6 +3,7 @@ from __future__ import annotations
 """Common WeatherNext 3 flow for MAX/VK and future messenger adapters."""
 
 import asyncio
+from messenger.runtime_resources import run_geocode
 import os
 from threading import Lock, Event
 from dataclasses import replace
@@ -368,7 +369,7 @@ class WeatherNext3MessengerRouter(ScheduleMessengerRouter):
 
     async def _resolve_wn3_point(self, event: NormalizedEvent, gateway: MessengerGateway, query: str, params: dict[str, Any]) -> None:
         try:
-            candidates = await asyncio.to_thread(self.deps.geocode, query, 5)
+            candidates = await run_geocode(self.deps.geocode, query, 5)
         except Exception as exc:
             await gateway.send_text(event.chat_id, f"Не удалось определить точку: {exc}")
             return

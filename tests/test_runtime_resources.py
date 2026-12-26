@@ -60,6 +60,81 @@ class RuntimeResourcesTests(unittest.IsolatedAsyncioTestCase):
             list(pool.map(lambda fn: fn("Москва", 5), [router1.deps.geocode, router2.deps.geocode]))
         self.assertEqual(maximum, 1)
 
+    async def test_waiters_leave_executor_free_for_active_calculations(self):
+        gate = RuntimeResources.from_limits(gfs=2).gfs_semaphore
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=4))
+        entered = asyncio.Event()
+        proceed = asyncio.Event()
+        active = peak = 0
+
+        async def worker(i):
+            nonlocal active, peak
+            async with gate:
+                active += 1
+                peak = max(active, peak)
+                if active == 2:
+                    entered.set()
+                try:
+                    await proceed.wait()
+                    return await asyncio.to_thread(int, i)
+                finally:
+                    active -= 1
+
+        jobs = [asyncio.create_task(worker(i)) for i in range(16)]
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            # A status probe also needs to run while 14 other requests wait.
+            self.assertEqual(await asyncio.wait_for(asyncio.to_thread(int, 17), 2), 17)
+        finally:
+            proceed.set()
+        self.assertEqual(await asyncio.wait_for(asyncio.gather(*jobs), 5), list(range(16)))
+        self.assertEqual(peak, 2)
+
+    async def test_cancel_on_either_side_of_the_handoff_does_not_leak_permits(self):
+        gate = RuntimeResources.from_limits(gfs=1).gfs_semaphore
+
+        async def queued():
+            async with gate:
+                self.fail("cancelled job started")
+
+        async with gate:
+            first, second = (asyncio.create_task(queued()) for _ in range(2))
+            await asyncio.sleep(0)
+            first.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await first
+        # The permit has been transferred but the task has not resumed.
+        second.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await second
+
+        async def probe():
+            async with gate:
+                return True
+        self.assertTrue(await asyncio.wait_for(probe(), 1))
+
+    async def test_blocking_worker_releases_to_an_async_waiter(self):
+        resources = RuntimeResources.from_limits(gfs=1)
+        event = threading.Event()
+        started = threading.Event()
+
+        def blocking():
+            started.set()
+            event.wait(3)
+        task = asyncio.create_task(asyncio.to_thread(resources.wrap_blocking_gfs(blocking)))
+        self.assertTrue(await asyncio.to_thread(started.wait, 1))
+
+        async def probe():
+            async with resources.gfs_semaphore:
+                return True
+        waiter = asyncio.create_task(probe())
+        await asyncio.sleep(0)
+        self.assertFalse(waiter.done())
+        event.set()
+        await task
+        self.assertTrue(await asyncio.wait_for(waiter, 1))
+
     async def test_meteogram_gate_has_its_own_limit(self) -> None:
         resources = RuntimeResources.from_limits(gfs=3, geocode=2, meteogram=1)
         active = 0
