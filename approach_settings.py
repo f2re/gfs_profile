@@ -1,0 +1,125 @@
+"""Operator settings for radial GFS sections, shared by all messengers."""
+from __future__ import annotations
+
+from contextlib import closing
+from dataclasses import asdict, dataclass
+import json
+import math
+import os
+from pathlib import Path
+import sqlite3
+
+HAZARDS = {
+    "cb": "Cb", "showers": "ливень", "turbulence": "болтанка", "thunder": "гроза",
+    "severe": "ОЯП", "icing": "обледенение", "fog": "туман", "mist": "дымка",
+    "blizzard": "метель",
+}
+# Low and high boundary in physical units. Both boundaries belong to yellow.
+LIMITS = {
+    "head": ("встречный", "м/с", 0, 150),
+    "cross": ("боковой", "м/с", 0, 150),
+    "ceiling": ("ВНГО", "м", 0, 5000),
+    "temp": ("холод", "°C", -100, 60),
+}
+
+
+@dataclass(frozen=True)
+class Settings:
+    radius: int = 300
+    head: tuple[float, float] = (10, 15)
+    cross: tuple[float, float] = (4, 7)
+    ceiling: tuple[float, float] = (200, 400)
+    temp: tuple[float, float] = (-35, -25)
+    disabled: tuple[str, ...] = ()
+
+    def edit(self, argument: str) -> Settings:
+        if argument.strip().lower() in {"reset", "сброс"}:
+            return Settings()
+        values = asdict(self)
+        disabled = set(self.disabled)
+        for token in argument.lower().replace("−", "-").split():
+            key, sep, value = token.partition("=")
+            if not sep or not value:
+                raise ValueError("Пример команды /approach_settings radius=300 head=10:15")
+            if key == "radius":
+                if not value.isdecimal() or len(value) > 3 or not 50 <= int(value) <= 500 or int(value) % 10:
+                    raise ValueError("Радиус от 50 до 500 км с шагом 10 км.")
+                values[key] = int(value)
+            elif key in HAZARDS or key in LIMITS:
+                if value in ("off", "выкл"):
+                    disabled.add(key)
+                    continue
+                disabled.discard(key)
+                if value in ("on", "вкл"):
+                    continue
+                if key not in LIMITS:
+                    raise ValueError(f"Для {key} допустимы on и off.")
+                label, unit, low, high = LIMITS[key]
+                try:
+                    a, b = map(float, value.replace(",", ".").split(":"))
+                    if not low <= a < b <= high or not all(map(math.isfinite, (a, b))):
+                        raise ValueError
+                except ValueError:
+                    raise ValueError(f"{label} • укажите две границы по возрастанию в пределах "
+                                     f"{low}…{high} {unit} через знак «:».") from None
+                values[key] = a, b
+            else:
+                raise ValueError("Неизвестный параметр. Список доступен в /approach_settings")
+        if disabled.issuperset(LIMITS.keys() | HAZARDS.keys()):
+            raise ValueError("Оставьте включённым хотя бы одно условие.")
+        return Settings(**{**values, "disabled": tuple(sorted(disabled))})
+
+    def parameters(self) -> str:
+        result = [f"radius={self.radius}"]
+        for key in LIMITS:
+            a, b = getattr(self, key)
+            result.append(f"{key}={a:g}:{b:g}")
+        result.extend(f"{key}=off" for key in self.disabled)
+        return " ".join(result)
+
+
+def operator_settings(platform, user_id, argument="") -> Settings:
+    path = Path(os.getenv("MESSENGER_PREFERENCES_DB", ".cache_gfs/messenger_preferences.sqlite3"))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    identity = (str(platform), str(user_id))
+    with closing(sqlite3.connect(path, timeout=5)) as db, db:
+        db.execute("""CREATE TABLE IF NOT EXISTS approach_settings (
+            platform TEXT NOT NULL, user_id TEXT NOT NULL, prefs TEXT NOT NULL,
+            PRIMARY KEY(platform, user_id))""")
+        if argument:
+            db.execute("BEGIN IMMEDIATE")
+        record = db.execute("SELECT prefs FROM approach_settings WHERE platform=? AND user_id=?",
+                            identity).fetchone()
+        prefs = Settings()
+        if record:
+            stored = json.loads(record[0])
+            prefs = Settings(**{k: tuple(v) if isinstance(v, list) else v for k, v in stored.items()})
+        if argument:
+            prefs = prefs.edit(argument)
+            db.execute("INSERT OR REPLACE INTO approach_settings VALUES (?, ?, ?)",
+                       (*identity, json.dumps(asdict(prefs), allow_nan=False)))
+        return prefs
+
+
+def settings_text(platform, user_id, argument="") -> str:
+    try:
+        prefs = operator_settings(platform, user_id, argument.strip())
+    except ValueError as exc:
+        return f"Изменения не сохранены. {exc}"
+    except (OSError, sqlite3.Error):
+        return "Настройки сейчас недоступны. Повторите попытку позже."
+    lines = ["🧭 Направления подлёта" + (" • сохранено" if argument.strip() else ""),
+             f"Радиус {prefs.radius} км • 12 направлений • до 5 км над землёй",
+             "🟡 Диапазоны с границами включительно"]
+    for key, (label, unit, _, _) in LIMITS.items():
+        a, b = getattr(prefs, key)
+        lines.append(f"{label.capitalize()} {key}={a:g}:{b:g} {unit}" +
+                     (" • выкл" if key in prefs.disabled else ""))
+    lines.append("🟢 Выше диапазона ветра, ниже ВНГО или температуры, либо есть сигнал явления.")
+    lines.extend(f"{label} {key}={'off' if key in prefs.disabled else 'on'}" for key, label in HAZARDS.items())
+    lines.extend(["🔴 Все включённые условия ниже порога срабатывания. Серый • неполные данные.",
+                  "", "Изменить один или несколько параметров",
+                  "/approach_settings radius=200 cross=5:8 mist=off",
+                  "Для любого условия доступны on и off.",
+                  "Вернуть исходные значения /approach_settings reset"])
+    return "\n".join(lines)
